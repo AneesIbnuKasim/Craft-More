@@ -16,6 +16,77 @@ Hosted React/Vite frontend ─────► Hosted Node/Express API
 
 The frontend never stores authoritative customer or billing data. The API calculates discounts and totals from MongoDB records.
 
+## Product billing and PSF-20 printing
+
+Product records support SKU, barcode, regular price, special price, category, stock, and low-stock threshold. Product bills use special prices, calculate customer discount tiers of 0%, 8%, 10%, or 12% on eligible products, reserve stock on creation, and restore stock when cancelled.
+
+The New Bill screen supports barcode lookup and camera scanning in browsers that expose `BarcodeDetector`, including supported Android Chrome devices. Laptop billing can use the barcode field or a paired keyboard-style scanner.
+
+The bill detail page has a compact receipt layout for 58 mm paper. The optional local print agent sends receipt text to the PSF-20 through the laptop operating-system printer driver:
+
+```bash
+PRINTER_NAME="your-printer-name" node printer-agent/server.js
+```
+
+See [printer-agent/README.md](printer-agent/README.md) for setup. Browser printing remains the fallback when the local agent is unavailable.
+
+Product labels are available from Products → Print labels. The bulk workflow supports paginated name/SKU/barcode search, current-page selection, a retained queue, per-product quantities, a 50 × 25 mm preview, zoom/navigation, browser print output, and historical reprinting. Label batches store authoritative product snapshots, prices, barcodes, quantities, and template version; generating a preview does not write to the database and label printing never changes stock or sales.
+
+## Android foundation
+
+The repository now contains a Capacitor Android shell for the existing React POS. It uses application ID `com.craftmore.pos`, loads the built `client/dist` assets, and keeps the existing browser application and backend unchanged. Bluetooth printing is not included yet; Android currently provides the same web application and remains on the existing browser-style print path until a native printer plugin is implemented.
+
+Build the web assets and synchronize them into Android with:
+
+```bash
+npm run android:build
+```
+
+For a local Android device on the same Wi-Fi network as the development Mac, set the build-time API address to the Mac's LAN API URL, for example:
+
+```bash
+VITE_API_BASE_URL=http://192.168.1.25:4000/api npm run android:build
+```
+
+For reliable local Android session testing, ADB reverse forwarding keeps the WebView and API on the same hostname. Connect the phone with USB debugging enabled, then run:
+
+```bash
+npm run android:reverse
+ANDROID_API_MODE=adb-reverse VITE_API_DIAGNOSTICS=true npm run android:build
+cd android && ./gradlew assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+The reverse build embeds `http://localhost:4000/api`, while `adb reverse tcp:4000 tcp:4000` forwards the phone's localhost port to the Mac backend. This is development-only and requires the ADB connection to remain active. It avoids cross-site cookie restrictions without changing production cookie policy.
+
+For a diagnostic debug APK, add `VITE_API_DIAGNOSTICS=true` to `client/.env` before building. The app then logs the Capacitor origin, resolved API URL, endpoint names, CSRF result, HTTP statuses, and safe network errors; it never logs passwords, cookies, or CSRF values.
+
+The Android build script refuses to run without `VITE_API_BASE_URL`, unless `ANDROID_API_MODE=adb-reverse` is used. This prevents a native build from silently embedding the browser fallback URL. It also sets Capacitor’s Android WebView scheme to `http` only for HTTP API builds, avoiding HTTPS-to-HTTP mixed-content blocking. HTTPS API builds use an HTTPS WebView scheme. The reverse workflow uses the normal local `COOKIE_SAME_SITE=lax` setting because the WebView and API share the `localhost` hostname. Debug cleartext networking remains enabled only for local development; release builds keep cleartext traffic disabled.
+
+For a deployed Android build, use the HTTPS API URL and never use `localhost`:
+
+```bash
+VITE_API_BASE_URL=https://<your-api-domain>/api npm run android:build
+```
+
+Open the generated `android/` directory in Android Studio. A physical Android device or API 24+ emulator, Android SDK, and a compatible JDK/Android Studio installation are required for native builds. The Android application uses the same authenticated backend and MongoDB data; it does not create a second server or database.
+
+The label output uses the browser print dialog and a 58 mm paper width with a 50 mm label body. The PSF-20’s exact command language, driver, Bluetooth behavior, and mobile printing support have not been physically verified, so the application does not claim direct hardware confirmation. A batch is reported as generated and the browser print dialog being opened; it is not reported as hardware-confirmed.
+
+### PSF-20 calibration notes
+
+Public POSIFLOW support material identifies the PSF-20 as a 58 mm label/receipt printer and lists 50×25 mm label rolls, which matches the current software geometry. The public material does not specify the printer’s exact printable width, sensor gap, driver margins, or browser scaling behavior. The software therefore keeps `@page` at 58 mm wide, renders one 50×25 mm label per print area, uses zero print margins, and does not guess a hardware offset.
+
+Before regular printing, configure the PSF-20 driver or mobile print app with the actual loaded label size: 50 mm wide × 25 mm high. Use 100% scale or “actual size,” disable “fit to page,” select portrait orientation, and set printer margins to none or the smallest supported value. Print one test label and measure the left/right and top/bottom offsets. Any physical correction belongs in the printer/driver calibration, not in product, SKU, barcode, or price data. Re-test one label, two consecutive labels, and a multi-copy batch after calibration.
+
+Label API endpoints require the authenticated owner session and CSRF token for writes:
+
+- `GET /api/products/:id/label` — authoritative single-product label data
+- `POST /api/products/labels/preview` — expanded preview labels without a database write
+- `POST /api/products/labels` — creates a historical label-batch snapshot
+- `GET /api/products/labels/history` — lists the owner’s batches
+- `GET /api/products/labels/history/:id` — loads a historical batch for reprinting
+
 ## Requirements
 
 - Node.js 20 or newer

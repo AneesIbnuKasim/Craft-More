@@ -17,8 +17,11 @@ export const env = {
   corsOrigins: (process.env.CORS_ORIGINS ?? process.env.CLIENT_ORIGIN ?? 'http://localhost:5173').split(',').map((origin) => origin.trim()).filter(Boolean),
   trustProxy: process.env.TRUST_PROXY === undefined ? (process.env.NODE_ENV === 'production' ? 1 : 0) : (Number.isNaN(Number(process.env.TRUST_PROXY)) ? process.env.TRUST_PROXY : Number(process.env.TRUST_PROXY)),
   cookieSecure: process.env.COOKIE_SECURE === undefined ? process.env.NODE_ENV === 'production' : process.env.COOKIE_SECURE === 'true',
-  cookieSameSite: process.env.COOKIE_SAME_SITE ?? (process.env.NODE_ENV === 'production' ? 'none' : 'lax'),
+  cookieSameSite: process.env.COOKIE_SAME_SITE === 'false'
+    ? false
+    : (process.env.COOKIE_SAME_SITE ?? (process.env.NODE_ENV === 'production' ? 'none' : 'lax')),
   cookieDomain: process.env.COOKIE_DOMAIN || undefined,
+  authDiagnostics: process.env.AUTH_DIAGNOSTICS === 'true',
   serveClient: process.env.SERVE_CLIENT === 'true',
   ownerEmail: process.env.OWNER_EMAIL,
   ownerPassword: process.env.OWNER_PASSWORD
@@ -33,5 +36,5 @@ if (env.sessionSecret.length < 32) {
 }
 
 if (!Number.isInteger(env.sessionTtlDays) || env.sessionTtlDays < 1 || env.sessionTtlDays > 30) throw new Error('SESSION_TTL_DAYS must be between 1 and 30');
-if (!['lax', 'strict', 'none'].includes(env.cookieSameSite)) throw new Error('COOKIE_SAME_SITE must be lax, strict, or none');
+if (env.cookieSameSite !== false && !['lax', 'strict', 'none'].includes(env.cookieSameSite)) throw new Error('COOKIE_SAME_SITE must be lax, strict, none, or false');
 if (env.cookieSameSite === 'none' && !env.cookieSecure) throw new Error('COOKIE_SECURE must be true when COOKIE_SAME_SITE is none');

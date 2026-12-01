@@ -1,0 +1,8 @@
+{
+  "appId": "com.craftmore.pos",
+  "appName": "Craft More",
+  "webDir": "client/dist",
+  "server": {
+    "androidScheme": "http"
+  }
+}

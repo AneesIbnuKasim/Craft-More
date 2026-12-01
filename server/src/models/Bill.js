@@ -14,6 +14,18 @@ const billSchema = new mongoose.Schema({
   status: { type: String, enum: ['valid', 'cancelled'], default: 'valid', index: true },
   idempotencyKey: { type: String, required: true, unique: true, index: true },
   requestHash: { type: String, required: true },
+  lineItems: [{
+    productId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', required: true },
+    name: { type: String, required: true },
+    barcode: { type: String, required: true },
+    category: { type: String, enum: ['eligible', 'excluded'], required: true },
+    quantity: { type: Number, required: true, min: 1 },
+    regularUnitPrice: { type: Number, required: true, min: 0 },
+    specialUnitPrice: { type: Number, required: true, min: 0 },
+    unitPrice: { type: Number, required: true, min: 0 },
+    specialSaving: { type: Number, required: true, min: 0 },
+    lineTotal: { type: Number, required: true, min: 0 }
+  }],
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now }
 }, { versionKey: false });

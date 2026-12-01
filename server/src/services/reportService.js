@@ -28,11 +28,11 @@ export const dashboardSummary = async (timeZone, now = new Date()) => {
     Bill.aggregate([{ $match: { status: 'valid' } }, { $group: { _id: '$customerId', period: { $push: { month: '$reportingMonth', amount: '$eligibleProductAmount' } } } }])
   ]);
   const previous = monthKey(new Date(Date.UTC(Number(currentPeriod.slice(0, 4)), Number(currentPeriod.slice(5)) - 2, 1)), 'UTC');
-  const tiers = { noDiscount: 0, eightPercent: 0, twelvePercent: 0, fifteenPercent: 0 };
+  const tiers = { noDiscount: 0, eightPercent: 0, tenPercent: 0, twelvePercent: 0 };
   for (const item of previousByCustomer) {
     const eligible = item.period.filter(({ month }) => month === previous).reduce((sum, { amount }) => sum + amount, 0);
     const discount = discountPercentageForEligiblePaise(eligible);
-    if (discount === 15) tiers.fifteenPercent += 1; else if (discount === 12) tiers.twelvePercent += 1; else if (discount === 8) tiers.eightPercent += 1; else tiers.noDiscount += 1;
+    if (discount === 12) tiers.twelvePercent += 1; else if (discount === 10) tiers.tenPercent += 1; else if (discount === 8) tiers.eightPercent += 1; else tiers.noDiscount += 1;
   }
   tiers.noDiscount += Math.max(customerCount - previousByCustomer.length, 0);
   return { date: today, period: currentPeriod, today: { grossPurchases: todaySales[0]?.gross ?? 0, netSales: todaySales[0]?.net ?? 0 }, currentMonth: currentSales, registeredCustomers: customerCount, discountTiers: tiers };

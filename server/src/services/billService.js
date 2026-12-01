@@ -4,6 +4,8 @@ import { Bill } from '../models/Bill.js';
 import { AuditRecord } from '../models/AuditRecord.js';
 import { Counter } from '../models/Counter.js';
 import { Customer } from '../models/Customer.js';
+import { Product } from '../models/Product.js';
+import { InventoryMovement } from '../models/InventoryMovement.js';
 import { AppError } from '../utils/http.js';
 import { monthKey, previousMonthKey } from '../utils/dates.js';
 import { calculateBillAmounts, discountPercentageForEligiblePaise } from './discountService.js';
@@ -30,7 +32,84 @@ const validateIdempotencyKey = (value) => {
   return value;
 };
 
-const requestHash = ({ customerId, billDate: date, eligibleProductAmount, excludedProductAmount }) => crypto.createHash('sha256').update(JSON.stringify({ customerId: String(customerId), billDate: date ? date.toISOString() : null, eligibleProductAmount, excludedProductAmount })).digest('hex');
+const requestHash = ({ customerId, billDate: date, eligibleProductAmount, excludedProductAmount, lineItems }) => crypto.createHash('sha256').update(JSON.stringify({ customerId: String(customerId), billDate: date ? date.toISOString() : null, eligibleProductAmount, excludedProductAmount, lineItems: lineItems ?? null })).digest('hex');
+
+const lineItemQuantity = (value) => {
+  if (!Number.isInteger(value) || value < 1) throw new AppError(400, 'Line item quantity must be a positive integer', 'INVALID_LINE_ITEM');
+  return value;
+};
+
+const lineItemAmount = (value, field) => {
+  if (!Number.isInteger(value) || value < 0) throw new AppError(400, `${field} must be a non-negative integer number of paise`, 'INVALID_LINE_ITEM');
+  return value;
+};
+
+const resolveLineItems = async (rawItems) => {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) throw new AppError(400, 'At least one product line is required', 'INVALID_LINE_ITEMS');
+  const requested = new Map();
+  for (const raw of rawItems) {
+    const productId = objectId(raw.productId, 'product');
+    const quantity = lineItemQuantity(raw.quantity);
+    const key = String(productId);
+    requested.set(key, { productId, quantity: (requested.get(key)?.quantity ?? 0) + quantity, unitPrice: raw.unitPrice });
+  }
+  const products = await Product.find({ _id: { $in: [...requested.values()].map(({ productId }) => productId) }, active: true }).lean();
+  const byId = new Map(products.map((product) => [String(product._id), product]));
+  if (products.length !== requested.size) throw new AppError(404, 'One or more products are unavailable', 'PRODUCT_NOT_FOUND');
+  const lineItems = [];
+  for (const { productId, quantity, unitPrice: override } of requested.values()) {
+    const product = byId.get(String(productId));
+    const specialUnitPrice = product.specialPrice;
+    const unitPrice = override === undefined ? specialUnitPrice : lineItemAmount(override, 'unitPrice');
+    const lineTotal = unitPrice * quantity;
+    lineItems.push({ productId, name: product.name, barcode: product.barcode, category: product.category, quantity, regularUnitPrice: product.price, specialUnitPrice, unitPrice, specialSaving: Math.max(product.price - unitPrice, 0) * quantity, lineTotal });
+  }
+  return lineItems;
+};
+
+const reserveStock = async (lineItems) => {
+  const reserved = [];
+  try {
+    for (const item of lineItems) {
+      const product = await Product.findOneAndUpdate({ _id: item.productId, active: true, stockQuantity: { $gte: item.quantity } }, { $inc: { stockQuantity: -item.quantity } }, { new: true }).lean();
+      if (!product) throw new AppError(409, `Insufficient stock for ${item.name}`, 'INSUFFICIENT_STOCK');
+      await InventoryMovement.create({ productId: product._id, type: 'sale', quantity: -item.quantity, stockAfter: product.stockQuantity });
+      reserved.push({ ...item, stockAfter: product.stockQuantity });
+    }
+    return reserved;
+  } catch (error) {
+    await restoreStock(reserved, null, 'Sale reservation rollback');
+    throw error;
+  }
+};
+
+const restoreStock = async (lineItems, billId, reason = 'Sale reversal') => {
+  for (const item of lineItems ?? []) {
+    const product = await Product.findByIdAndUpdate(item.productId, { $inc: { stockQuantity: item.quantity } }, { new: true }).lean();
+    if (product) await InventoryMovement.create({ productId: product._id, type: 'sale_reversal', quantity: item.quantity, stockAfter: product.stockQuantity, billId, reason });
+  }
+};
+
+const adjustStockForCorrection = async (oldItems, newItems, billId) => {
+  const quantities = new Map();
+  for (const item of oldItems ?? []) quantities.set(String(item.productId), (quantities.get(String(item.productId)) ?? 0) - item.quantity);
+  for (const item of newItems ?? []) quantities.set(String(item.productId), (quantities.get(String(item.productId)) ?? 0) + item.quantity);
+  const applied = [];
+  try {
+    for (const [productId, delta] of quantities) {
+      if (!delta) continue;
+      const product = delta > 0
+        ? await Product.findOneAndUpdate({ _id: productId, stockQuantity: { $gte: delta } }, { $inc: { stockQuantity: -delta } }, { new: true }).lean()
+        : await Product.findByIdAndUpdate(productId, { $inc: { stockQuantity: -delta } }, { new: true }).lean();
+      if (!product) throw new AppError(409, `Insufficient stock for ${newItems.find((item) => String(item.productId) === productId)?.name ?? 'product'}`, 'INSUFFICIENT_STOCK');
+      applied.push({ productId, delta });
+      await InventoryMovement.create({ productId, type: delta > 0 ? 'sale' : 'sale_reversal', quantity: -delta, stockAfter: product.stockQuantity, billId, reason: 'Bill correction' });
+    }
+  } catch (error) {
+    for (const { productId, delta } of applied) await Product.findByIdAndUpdate(productId, { $inc: { stockQuantity: delta } });
+    throw error;
+  }
+};
 
 const eligibilityFor = async (customerId, date, timeZone, excludeBillId) => {
   const previousMonth = previousMonthKey(date, timeZone);
@@ -51,13 +130,14 @@ const getCustomerOrFail = async (id) => {
   return customer;
 };
 
-export const createBill = async ({ customerId, billDate: rawDate, eligibleProductAmount: rawEligible, excludedProductAmount: rawExcluded, idempotencyKey }, timeZone) => {
+export const createBill = async ({ customerId, billDate: rawDate, eligibleProductAmount: rawEligible, excludedProductAmount: rawExcluded, lineItems: rawLineItems, idempotencyKey }, timeZone) => {
   const customerObjectId = objectId(customerId, 'customer');
   const key = validateIdempotencyKey(idempotencyKey);
   const date = billDate(rawDate);
-  const eligibleProductAmount = amount(rawEligible, 'eligibleProductAmount');
-  const excludedProductAmount = amount(rawExcluded, 'excludedProductAmount');
-  const hash = requestHash({ customerId: customerObjectId, billDate: rawDate === undefined ? null : date, eligibleProductAmount, excludedProductAmount });
+  const lineItems = rawLineItems ? await resolveLineItems(rawLineItems) : null;
+  const eligibleProductAmount = lineItems ? lineItems.filter((item) => item.category === 'eligible').reduce((sum, item) => sum + item.lineTotal, 0) : amount(rawEligible, 'eligibleProductAmount');
+  const excludedProductAmount = lineItems ? lineItems.filter((item) => item.category === 'excluded').reduce((sum, item) => sum + item.lineTotal, 0) : amount(rawExcluded, 'excludedProductAmount');
+  const hash = requestHash({ customerId: customerObjectId, billDate: rawDate === undefined ? null : date, eligibleProductAmount, excludedProductAmount, lineItems });
   const existing = await Bill.findOne({ idempotencyKey: key });
   if (existing) {
     if (existing.requestHash !== hash) throw new AppError(409, 'Idempotency-Key was already used for a different bill', 'IDEMPOTENCY_KEY_REUSED');
@@ -66,9 +146,10 @@ export const createBill = async ({ customerId, billDate: rawDate, eligibleProduc
   await getCustomerOrFail(customerObjectId);
   const eligibility = await eligibilityFor(customerObjectId, date, timeZone);
   const calculated = calculateBillAmounts({ eligibleProductAmount, excludedProductAmount, discountPercentage: eligibility.discountPercentage });
+  const reserved = lineItems ? await reserveStock(lineItems) : null;
   const document = {
     billNumber: await nextBillNumber(), customerId: customerObjectId, billDate: date, reportingMonth: monthKey(date, timeZone),
-    eligibleProductAmount, excludedProductAmount, ...calculated, discountPercentage: eligibility.discountPercentage, status: 'valid', idempotencyKey: key, requestHash: hash
+    eligibleProductAmount, excludedProductAmount, lineItems: reserved ?? [], ...calculated, discountPercentage: eligibility.discountPercentage, status: 'valid', idempotencyKey: key, requestHash: hash
   };
   try {
     const bill = await Bill.create(document);
@@ -76,8 +157,9 @@ export const createBill = async ({ customerId, billDate: rawDate, eligibleProduc
   } catch (error) {
     if (error?.code === 11000) {
       const concurrent = await Bill.findOne({ idempotencyKey: key });
-      if (concurrent?.requestHash === hash) return { bill: concurrent, idempotent: true };
+      if (concurrent?.requestHash === hash) { if (reserved) await restoreStock(reserved, concurrent._id, 'Duplicate sale reservation rollback'); return { bill: concurrent, idempotent: true }; }
     }
+    if (reserved) await restoreStock(reserved, null, 'Sale creation rollback');
     throw error;
   }
 };
@@ -126,16 +208,23 @@ export const correctBill = async (id, changes, timeZone) => {
   const current = await Bill.findById(billId);
   if (!current) throw new AppError(404, 'Bill not found', 'BILL_NOT_FOUND');
   if (current.status !== 'valid') throw new AppError(409, 'Cancelled bills cannot be corrected', 'BILL_NOT_ACTIVE');
+  if (current.lineItems?.length && !Array.isArray(changes?.lineItems)) throw new AppError(400, 'Product bills must be edited with product line items', 'LINE_ITEM_CORRECTION_REQUIRED');
   if (typeof changes?.reason !== 'string' || changes.reason.trim().length < 3) throw new AppError(400, 'A correction reason is required', 'REASON_REQUIRED');
   const date = billDate(changes.billDate ?? current.billDate);
-  const eligibleProductAmount = amount(changes.eligibleProductAmount ?? current.eligibleProductAmount, 'eligibleProductAmount');
-  const excludedProductAmount = amount(changes.excludedProductAmount ?? current.excludedProductAmount, 'excludedProductAmount');
+  const productBill = current.lineItems?.length || Array.isArray(changes?.lineItems);
+  const lineItems = productBill ? await resolveLineItems(changes.lineItems ?? current.lineItems) : null;
+  const eligibleProductAmount = lineItems ? lineItems.filter((item) => item.category === 'eligible').reduce((sum, item) => sum + item.lineTotal, 0) : amount(changes.eligibleProductAmount ?? current.eligibleProductAmount, 'eligibleProductAmount');
+  const excludedProductAmount = lineItems ? lineItems.filter((item) => item.category === 'excluded').reduce((sum, item) => sum + item.lineTotal, 0) : amount(changes.excludedProductAmount ?? current.excludedProductAmount, 'excludedProductAmount');
   const eligibility = await eligibilityFor(current.customerId, date, timeZone, current._id);
   const calculated = calculateBillAmounts({ eligibleProductAmount, excludedProductAmount, discountPercentage: eligibility.discountPercentage });
-  const updatedValues = { billDate: date, reportingMonth: monthKey(date, timeZone), eligibleProductAmount, excludedProductAmount, ...calculated, discountPercentage: eligibility.discountPercentage };
-  const previousValues = { billDate: current.billDate, reportingMonth: current.reportingMonth, eligibleProductAmount: current.eligibleProductAmount, excludedProductAmount: current.excludedProductAmount, grossTotal: current.grossTotal, discountPercentage: current.discountPercentage, discountAmount: current.discountAmount, finalPayableAmount: current.finalPayableAmount };
+  const updatedValues = { billDate: date, reportingMonth: monthKey(date, timeZone), eligibleProductAmount, excludedProductAmount, ...(lineItems ? { lineItems } : {}), ...calculated, discountPercentage: eligibility.discountPercentage };
+  const previousValues = { billDate: current.billDate, reportingMonth: current.reportingMonth, eligibleProductAmount: current.eligibleProductAmount, excludedProductAmount: current.excludedProductAmount, lineItems: current.lineItems, grossTotal: current.grossTotal, discountPercentage: current.discountPercentage, discountAmount: current.discountAmount, finalPayableAmount: current.finalPayableAmount };
+  if (lineItems) await adjustStockForCorrection(current.lineItems, lineItems, billId);
   const updated = await Bill.findOneAndUpdate({ _id: billId, status: 'valid', updatedAt: current.updatedAt }, { $set: { ...updatedValues, updatedAt: new Date() } }, { new: true, runValidators: true });
-  if (!updated) throw new AppError(409, 'Bill changed concurrently; reload and try again', 'CONCURRENT_BILL_UPDATE');
+  if (!updated) {
+    if (lineItems) await adjustStockForCorrection(lineItems, current.lineItems, billId);
+    throw new AppError(409, 'Bill changed concurrently; reload and try again', 'CONCURRENT_BILL_UPDATE');
+  }
   await AuditRecord.create({ billId, actionType: 'correction', previousValues, updatedValues, reason: changes.reason.trim() });
   return getBill(id);
 };
@@ -148,6 +237,7 @@ export const cancelBill = async (id, reason) => {
   if (current.status === 'cancelled') throw new AppError(409, 'Bill is already cancelled', 'BILL_ALREADY_CANCELLED');
   const updated = await Bill.findOneAndUpdate({ _id: billId, status: 'valid', updatedAt: current.updatedAt }, { $set: { status: 'cancelled', updatedAt: new Date() } }, { new: true });
   if (!updated) throw new AppError(409, 'Bill changed concurrently; reload and try again', 'CONCURRENT_BILL_UPDATE');
+  await restoreStock(current.lineItems, billId);
   await AuditRecord.create({ billId, actionType: 'cancellation', previousValues: { status: 'valid' }, updatedValues: { status: 'cancelled' }, reason: reason.trim() });
   return getBill(id);
 };

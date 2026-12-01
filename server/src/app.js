@@ -12,6 +12,7 @@ import { customerRouter } from './routes/customers.js';
 import { billRouter } from './routes/bills.js';
 import { dashboardRouter } from './routes/dashboard.js';
 import { reportRouter } from './routes/reports.js';
+import { productRouter } from './routes/products.js';
 import { requireAuth, requireCsrf } from './middleware/auth.js';
 import { AppError, errorHandler } from './utils/http.js';
 
@@ -20,8 +21,14 @@ export const createApp = ({ mongoUri = env.mongoUri, sessionStore, clientOrigin 
   app.disable('x-powered-by');
   app.set('trust proxy', env.trustProxy);
   app.use(helmet());
-  const allowedOrigins = clientOrigin ? [clientOrigin, ...env.corsOrigins] : env.corsOrigins;
-  app.use(cors({ origin: (origin, callback) => { if (!origin || allowedOrigins.includes(origin)) return callback(null, true); return callback(new AppError(403, 'Origin is not allowed', 'CORS_ORIGIN_DENIED')); }, credentials: true }));
+  const localCapacitorOrigins = ['http://localhost', 'capacitor://localhost'];
+  const allowedOrigins = [...new Set([...(clientOrigin ? [clientOrigin] : []), ...env.corsOrigins, ...localCapacitorOrigins])];
+  app.use(cors({ origin: (origin, callback) => {
+    const allowed = !origin || allowedOrigins.includes(origin);
+    if (env.authDiagnostics) console.info('[cors] request origin', { origin: origin ?? '(none)', allowed });
+    if (allowed) return callback(null, true);
+    return callback(new AppError(403, 'Origin is not allowed', 'CORS_ORIGIN_DENIED'));
+  }, credentials: true }));
   app.use(express.json({ limit: '50kb' }));
   app.use(express.urlencoded({ extended: false, limit: '50kb' }));
   app.use(rateLimit({ windowMs: 15 * 60 * 1000, limit: 100, standardHeaders: 'draft-8', legacyHeaders: false }));
@@ -41,6 +48,7 @@ export const createApp = ({ mongoUri = env.mongoUri, sessionStore, clientOrigin 
   app.use('/api/bills', billRouter);
   app.use('/api/dashboard', dashboardRouter);
   app.use('/api/reports', reportRouter);
+  app.use('/api/products', productRouter);
   if (env.serveClient) {
     const clientDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../client/dist');
     app.use(express.static(clientDist));
