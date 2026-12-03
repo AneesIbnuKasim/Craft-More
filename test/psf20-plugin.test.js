@@ -54,6 +54,15 @@ test('PSF20 native plugin exposes the Stage 1 and Stage 2 surface', () => {
   assert.match(source, /BluetoothManager\.connectToDevice/);
   assert.match(source, /new Handler\(Looper\.getMainLooper\(\)\)/);
   assert.match(source, /CountDownLatch/);
+  assert.match(source, /dispatched\.await\(2, TimeUnit\.SECONDS\)/);
+  assert.match(source, /while \(SystemClock\.elapsedRealtime\(\) < deadline && !destroyed\)/);
+  assert.match(source, /SystemClock\.sleep\(100L\)/);
+  assert.match(source, /connectedSocket = socket/);
+  assert.match(source, /BLUETOOTH_CONNECTION_TIMEOUT/);
+  assert.match(source, /closeSocket\(socket, "tracked socket"\)/);
+  assert.match(source, /closeSocket\(sdkSocket, "SDK socket"\)/);
+  assert.match(source, /if \(sdkReceiverRegistered\)/);
+  assert.match(source, /initialize\(\) was not called/);
   assert.match(source, /adapter\.cancelDiscovery\(\)/);
   assert.match(source, /Log\.i\(TAG/);
   assert.match(source, /Log\.e\(TAG/);
@@ -62,6 +71,20 @@ test('PSF20 native plugin exposes the Stage 1 and Stage 2 surface', () => {
   assert.match(source, /CONNECTION_TIMEOUT_MS/);
   assert.match(source, /handleOnDestroy/);
   assert.match(source, /Skipping manufacturer SDK cleanUp/);
+});
+
+test('PSF20 connection lifecycle keeps SDK UI work on main and I/O off main', () => {
+  const source = fs.readFileSync(pluginPath, 'utf8');
+
+  assert.match(source, /private void dispatchSdkConnect\(BluetoothManager manager, BluetoothDevice device\)/);
+  assert.match(source, /new Handler\(Looper\.getMainLooper\(\)\)\.post/);
+  assert.match(source, /manager\.connectToDevice\(device\)/);
+  assert.match(source, /dispatchSdkConnect\(manager, device\)/);
+  assert.match(source, /executor\.execute\(\(\) -> connectInternal/);
+  assert.doesNotMatch(source, /manager\.initialize\(\)/);
+  assert.doesNotMatch(source, /bluetoothManager\.initialize\(\)/);
+  assert.match(source, /if \(socket != null && socket\.isConnected\(\)/);
+  assert.match(source, /disconnectInternal\(\);\s*call\.reject\("The PSF20 connection timed out/);
 });
 
 test('Capacitor registers the PSF20 plugin and browser service guards native calls', () => {

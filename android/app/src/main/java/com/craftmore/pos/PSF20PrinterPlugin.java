@@ -49,9 +49,9 @@ public class PSF20PrinterPlugin extends Plugin {
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private BluetoothManager bluetoothManager;
-    private BluetoothSocket connectedSocket;
-    private String connectedAddress;
-    private String connectedDeviceName;
+    private volatile BluetoothSocket connectedSocket;
+    private volatile String connectedAddress;
+    private volatile String connectedDeviceName;
     private boolean connectionInProgress;
     private boolean printInProgress;
     private boolean destroyed;
