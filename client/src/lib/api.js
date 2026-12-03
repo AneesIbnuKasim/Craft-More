@@ -93,6 +93,7 @@ export const api = {
   createLabelBatch: async (items, template) => request('/products/labels', { method: 'POST', headers: { 'X-CSRF-Token': await withCsrf() }, body: JSON.stringify({ items, template }) }),
   labelBatches: (query = '') => request(`/products/labels/history${query}`),
   labelBatch: (id) => request(`/products/labels/history/${id}`),
+  markLabelBatchSubmitted: async (id) => request(`/products/labels/history/${id}/submitted`, { method: 'POST', headers: { 'X-CSRF-Token': await withCsrf() } }),
   labelTemplate: () => request('/auth/label-template'),
   updateLabelTemplate: async (body) => request('/auth/label-template', { method: 'PUT', headers: { 'X-CSRF-Token': await withCsrf() }, body: JSON.stringify(body) }),
   dashboard: () => request('/dashboard/summary'),

@@ -209,6 +209,12 @@ test('bulk label preview and history use authoritative product snapshots without
   const reprint = await agent.get(`/api/products/labels/history/${created.body.batch._id}`);
   assert.equal(reprint.status, 200);
   assert.equal(reprint.body.labels[0].sellingPrice, 70000);
+  const submitted = await agent.post(`/api/products/labels/history/${created.body.batch._id}/submitted`).set('X-CSRF-Token', csrf);
+  assert.equal(submitted.status, 200);
+  assert.equal(submitted.body.batch.status, 'submitted');
+  const submittedAgain = await agent.post(`/api/products/labels/history/${created.body.batch._id}/submitted`).set('X-CSRF-Token', csrf);
+  assert.equal(submittedAgain.status, 200);
+  assert.equal(submittedAgain.body.batch.status, 'submitted');
 });
 
 test('bill creation uses the previous calendar month and preserves calculations', async () => {

@@ -24,6 +24,17 @@ test('label printing uses shared markup and same-page iframe printing', () => {
   assert.doesNotMatch(printing, /window\.open\(/);
 });
 
+test('native label printing rasterizes the shared renderer and records success separately', () => {
+  assert.match(printing, /renderLabelToBitmap/);
+  assert.match(printing, /canvas\.toDataURL\('image\/png'\)/);
+  assert.match(printing, /const NATIVE_LABEL_WIDTH = 384/);
+  assert.match(printing, /const NATIVE_LABEL_HEIGHT = 192/);
+  assert.match(printing, /printerService\.printImage\(image, label\.copies, \{ productId/);
+  assert.match(printing, /result\?\.transmitted/);
+  assert.match(printing, /api\.markLabelBatchSubmitted\(batch\._id\)/);
+  assert.match(printing, /if \(native\)/);
+});
+
 test('product selection rows provide a dedicated checkbox column', () => {
   assert.match(styles, /\.label-product-row \{ display: grid; width: 100%; grid-template-columns: 28px minmax\(0, 1fr\) auto/);
   assert.match(styles, /\.label-product-row input\[type="checkbox"\][\s\S]*align-self: center/);

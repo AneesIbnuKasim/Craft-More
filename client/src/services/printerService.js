@@ -33,14 +33,19 @@ export const printerService = {
     return PSF20Printer.isConnected();
   },
 
+  async getConnectionStatus() {
+    ensureNative();
+    return PSF20Printer.getConnectionStatus();
+  },
+
   async printText(text) {
     ensureNative();
     return PSF20Printer.printText({ text });
   },
 
-  async printImage(image) {
+  async printImage(image, copies = 1, metadata = {}) {
     ensureNative();
-    return PSF20Printer.printImage({ image });
+    return PSF20Printer.printImage({ image, copies, ...metadata });
   },
 };
 

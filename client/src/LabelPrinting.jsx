@@ -6,13 +6,52 @@ import { formatRupees } from './utils/currency.js';
 import { ProductEditor } from './ProductEditor.jsx';
 import { LabelRenderer, labelDefaults, labelPrintCss } from './LabelRenderer.jsx';
 import { barcodeOptions } from './barcodeFormat.js';
+import { printerService } from './services/printerService.js';
 
 const PAGE_SIZE = 12;
 const defaultTemplate = labelDefaults;
+const NATIVE_PRINT_TIMEOUT_MS = 30_000;
+
+const withTimeout = (promise, milliseconds, message) => new Promise((resolve, reject) => {
+  const timer = window.setTimeout(() => reject(new Error(message)), milliseconds);
+  promise.then((value) => { window.clearTimeout(timer); resolve(value); }, (error) => { window.clearTimeout(timer); reject(error); });
+});
 const Money = ({ value }) => <span>{formatRupees(value)}</span>;
 const Empty = ({ children }) => <div className="empty">{children}</div>;
-const Button = ({ children, variant = 'primary', ...props }) => <button className={`button ${variant}`} {...props}>{children}</button>;
+const Button = ({ children, variant = 'primary', ...props }) => <button className={`button ${variant}`} {...props}>{children === 'Clear queue' ? 'Clear all' : children}</button>;
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
+const NATIVE_LABEL_WIDTH = 384;
+const NATIVE_LABEL_HEIGHT = 192;
+const CSS_MM_WIDTH = 50 * 96 / 25.4;
+
+export const renderLabelToBitmap = (item, template, width = NATIVE_LABEL_WIDTH, height = NATIVE_LABEL_HEIGHT) => new Promise((resolve, reject) => {
+  const staging = document.createElement('div');
+  staging.innerHTML = renderToStaticMarkup(<LabelRenderer item={item} template={template} />);
+  staging.querySelectorAll('svg.label-barcode').forEach((svg) => {
+    const value = svg.getAttribute('aria-label')?.replace(/^Barcode /, '');
+    if (value) JsBarcode(svg, value, barcodeOptions(value, template.barcodeHeight));
+  });
+  const markup = staging.innerHTML;
+  staging.remove();
+  const scale = width / CSS_MM_WIDTH;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xhtml="http://www.w3.org/1999/xhtml" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><foreignObject width="${width}" height="${height}"><div xmlns="http://www.w3.org/1999/xhtml" style="width:50mm;height:25mm;transform:scale(${scale});transform-origin:top left;background:#fff"><style>${labelPrintCss}</style>${markup}</div></foreignObject></svg>`;
+  const image = new Image();
+  image.onload = () => {
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Canvas rendering is unavailable on this device.');
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, width, height);
+      context.drawImage(image, 0, 0, width, height);
+      resolve(canvas.toDataURL('image/png'));
+    } catch (error) { reject(error); }
+  };
+  image.onerror = () => reject(new Error('The label could not be rasterized for the PSF20 printer.'));
+  image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+});
 
 export const printLabels = (labels, template, title = 'Craft&More labels') => new Promise((resolve, reject) => {
   const frame = document.createElement('iframe');
@@ -46,6 +85,7 @@ function PreviewLabel({ item, zoom, template }) {
 
 export function LabelPrinting() {
   const [query, setQuery] = useState(''); const [page, setPage] = useState(1); const [catalogue, setCatalogue] = useState({ items: [], total: 0, pages: 0 }); const [selected, setSelected] = useState(new Set()); const [queue, setQueue] = useState([]); const [history, setHistory] = useState(null); const [preview, setPreview] = useState(null); const [previewIndex, setPreviewIndex] = useState(0); const [zoom, setZoom] = useState(1); const [template, setTemplate] = useState(defaultTemplate); const [templateBusy, setTemplateBusy] = useState(false); const [autocompleteOpen, setAutocompleteOpen] = useState(false); const [highlighted, setHighlighted] = useState(0); const [editingProduct, setEditingProduct] = useState(null); const [editingLabel, setEditingLabel] = useState(null); const [error, setError] = useState(null); const [notice, setNotice] = useState(null); const [busy, setBusy] = useState(false); const printInProgress = useRef(false);
+  const native = printerService.isNative();
   const loadProducts = async () => { try { setError(null); setCatalogue(await api.products(`?q=${encodeURIComponent(query.trim())}&page=${page}&limit=${PAGE_SIZE}`)); } catch (err) { setError(err); } };
   const loadHistory = async () => { try { setHistory(await api.labelBatches('?limit=10')); } catch (err) { setError(err); } };
   useEffect(() => { const timer = setTimeout(loadProducts, 250); return () => clearTimeout(timer); }, [query, page]);
@@ -57,6 +97,21 @@ export function LabelPrinting() {
   const addSuggestion = (item) => { queueProduct(item); setSelected((current) => new Set(current).add(String(item._id))); setQuery(''); setAutocompleteOpen(true); setHighlighted(0); };
   const updateQuantity = (productId, value) => setQueue((current) => current.map((item) => String(item.productId) === String(productId) ? { ...item, quantity: Math.max(1, Math.min(100, Number(value) || 1)) } : item)); const remove = (productId) => setQueue((current) => current.filter((item) => String(item.productId) !== String(productId)));
   const labelPayload = (items = queue) => items.map(({ productId, quantity, regularPrice, sellingPrice, priceOverride }) => ({ productId, quantity, ...(priceOverride ? { regularPrice, sellingPrice } : {}) }));
+  const printNativeLabels = async (labels, batch) => {
+    const groups = new Map();
+    labels.forEach((label) => {
+      const key = String(label.productId);
+      const current = groups.get(key);
+      if (current) current.copies += 1;
+      else groups.set(key, { ...label, copies: 1 });
+    });
+    for (const label of groups.values()) {
+      const image = await renderLabelToBitmap(label, batch.template);
+      const result = await withTimeout(printerService.printImage(image, label.copies, { productId: String(label.productId), sku: label.sku || '' }), NATIVE_PRINT_TIMEOUT_MS, 'The PSF20 print operation timed out. Check the printer and connection before trying again.');
+      if (!result?.transmitted) throw new Error('The PSF20 did not confirm image transmission.');
+    }
+    await withTimeout(api.markLabelBatchSubmitted(batch._id), 10_000, 'The labels were transmitted, but print history could not be updated. Refresh and verify the batch status.');
+  };
   const getPreview = async () => { if (!queue.length) return setError(new Error('Select at least one product before previewing labels.')); if (totalLabels > 1000) return setError(new Error('A batch cannot contain more than 1,000 labels.')); setBusy(true); setError(null); try { const result = await api.previewLabels(labelPayload(), template); if (!Array.isArray(result?.labels) || result.labels.length === 0) throw new Error('The server returned no labels for this selection.'); setPreview(result); setPreviewIndex(0); } catch (err) { setError(err); } finally { setBusy(false); } };
   const submitPrint = async (items = queue, mode = 'all') => {
     if (busy || printInProgress.current) return;
@@ -67,14 +122,21 @@ export function LabelPrinting() {
     printInProgress.current = true; setBusy(true); setError(null); setNotice(null);
     try {
       const result = await api.createLabelBatch(labelPayload(items), template);
-      await printLabels(result.labels, result.batch.template, result.batch.batchId);
-      setNotice(`${mode === 'all' ? 'All' : 'Individual'} print batch ${result.batch.batchId} prepared: ${count} label${count === 1 ? '' : 's'}. The native print dialog is now available.`);
+      if (native) {
+        await printNativeLabels(result.labels, result.batch);
+        setNotice(`${mode === 'all' ? 'All' : 'Individual'} print batch ${result.batch.batchId} transmission completed for ${count} label${count === 1 ? '' : 's'}. Physical print confirmation is unavailable.`);
+      } else {
+        await printLabels(result.labels, result.batch.template, result.batch.batchId);
+        setNotice(`${mode === 'all' ? 'All' : 'Individual'} print batch ${result.batch.batchId} prepared: ${count} label${count === 1 ? '' : 's'}. The native print dialog is now available.`);
+      }
       await loadHistory();
     } catch (err) { setError(err); }
     finally { printInProgress.current = false; setBusy(false); }
   };
-  const reprint = async (batchId) => { if (busy || printInProgress.current) return; printInProgress.current = true; setBusy(true); setError(null); try { const result = await api.labelBatch(batchId); await printLabels(result.labels, result.batch.template, batchId); setNotice(`Historical batch ${batchId} reopened in the native print dialog.`); } catch (err) { setError(err); } finally { printInProgress.current = false; setBusy(false); } };
+  const reprint = async (batchId) => { if (busy || printInProgress.current) return; printInProgress.current = true; setBusy(true); setError(null); try { const result = await api.labelBatch(batchId); if (native) { await printNativeLabels(result.labels, result.batch); setNotice(`Historical batch ${batchId} transmission completed. Physical print confirmation is unavailable.`); } else { await printLabels(result.labels, result.batch.template, batchId); setNotice(`Historical batch ${batchId} reopened in the native print dialog.`); } await loadHistory(); } catch (err) { setError(err); } finally { printInProgress.current = false; setBusy(false); } };
   const saveTemplate = async () => { setTemplateBusy(true); setError(null); try { const result = await api.updateLabelTemplate(template); setTemplate(result.template); setNotice('Label template saved.'); } catch (err) { setError(err); } finally { setTemplateBusy(false); } };
+  const clearAll = () => { setQueue([]); setSelected(new Set()); setPreview(null); setPreviewIndex(0); setError(null); setNotice(null); };
+  const resetPrintScreen = () => { printInProgress.current = false; setBusy(false); setError(new Error('The print screen was reset. Verify the printer before starting another job.')); };
   const updateQueuedProduct = async (product) => { setQueue((current) => current.map((item) => String(item.productId) === String(product._id) ? { ...item, name: product.name, sku: product.sku, barcode: product.barcode, regularPrice: item.priceOverride ? item.regularPrice : product.price, sellingPrice: item.priceOverride ? item.sellingPrice : product.specialPrice, sourceUpdatedAt: product.updatedAt } : item)); setEditingProduct(null); setNotice('Product data refreshed. Label-only prices were preserved.'); };
   const refreshProductForEdit = async (item) => { try { const result = await api.productLabel(item.productId); setEditingProduct({ ...result.item, _id: item.productId, price: result.item.regularPrice, specialPrice: result.item.sellingPrice }); } catch (err) { setError(err); } };
   const saveLabelPrice = (event) => { event.preventDefault(); const regularPrice = Math.round(Number(editingLabel.regularPrice) * 100); const sellingPrice = Math.round(Number(editingLabel.sellingPrice) * 100); if (!Number.isInteger(regularPrice) || regularPrice < 0 || !Number.isInteger(sellingPrice) || sellingPrice < 0) return setError(new Error('Label prices must be valid non-negative amounts.')); setQueue((current) => current.map((item) => String(item.productId) === String(editingLabel.productId) ? { ...item, regularPrice, sellingPrice, priceOverride: true } : item)); setEditingLabel(null); setNotice('Label-only prices updated. The product record was not changed.'); };

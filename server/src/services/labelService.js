@@ -103,3 +103,13 @@ export const getLabelBatch = async (id, ownerId) => {
   if (!batch) throw new AppError(404, 'Label batch not found', 'LABEL_BATCH_NOT_FOUND');
   return { batch, labels: expandLabels(batch.items) };
 };
+
+export const markLabelBatchSubmitted = async (id, ownerId) => {
+  const batch = await LabelBatch.findOneAndUpdate(
+    { _id: id, ownerId, status: { $in: ['generated', 'submitted'] } },
+    { $set: { status: 'submitted' } },
+    { new: true }
+  ).lean();
+  if (!batch) throw new AppError(404, 'Label batch not found', 'LABEL_BATCH_NOT_FOUND');
+  return { batch };
+};
