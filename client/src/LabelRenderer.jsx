@@ -28,4 +28,4 @@ export function LabelRenderer({ item, template = labelDefaults, preview = false 
   return <div className={`label-renderer${preview ? ' label-renderer-preview' : ''}`} style={{ padding: `${settings.margin}mm`, textAlign: settings.alignment }}><div className="label-shop-name">{settings.shopName}</div><div className="label-product-name" style={{ fontSize: `${settings.nameFontSize}px` }}>{item.name}</div>{settings.showRegularPrice && <div className="label-price regular-price">PRICE: {formatPrice(item.regularPrice)}</div>}{settings.showSellingPrice && <div className="label-price selling-price" style={{ fontSize: `${settings.priceFontSize}px` }}>DISCOUNT PRICE: {formatPrice(item.sellingPrice)}</div>}<BarcodeGraphic value={item.barcode} height={settings.barcodeHeight} width={settings.barcodeWidth} />{settings.showSku && item.sku && <div className="label-sku">{item.sku}</div>}</div>;
 }
 
-const formatPrice = (paise) => `₹${(Number(paise || 0) / 100).toFixed(2)}`;
+const formatPrice = (paise) => (Number(paise || 0) / 100).toFixed(2);

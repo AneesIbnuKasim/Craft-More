@@ -5,7 +5,7 @@ export const toPaise = (rupees) => {
   return Number.isSafeInteger(paise) ? paise : null;
 };
 
-export const formatRupees = (paise = 0) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2 }).format(Number(paise) / 100);
+export const formatRupees = (paise = 0) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2 }).format(Number(paise) / 100);
 export const formatDate = (date) => date ? new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(date)) : '—';
 export const todayInput = () => {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());

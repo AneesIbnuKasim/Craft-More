@@ -21,7 +21,7 @@ export const createApp = ({ mongoUri = env.mongoUri, sessionStore, clientOrigin 
   app.disable('x-powered-by');
   app.set('trust proxy', env.trustProxy);
   app.use(helmet());
-  const localCapacitorOrigins = ['http://localhost', 'capacitor://localhost'];
+  const localCapacitorOrigins = ['http://localhost', 'https://localhost', 'capacitor://localhost'];
   const allowedOrigins = [...new Set([...(clientOrigin ? [clientOrigin] : []), ...env.corsOrigins, ...localCapacitorOrigins])];
   app.use(cors({ origin: (origin, callback) => {
     const allowed = !origin || allowedOrigins.includes(origin);

@@ -17,9 +17,11 @@ const { Customer } = await import('../server/src/models/Customer.js');
 const { Bill } = await import('../server/src/models/Bill.js');
 const { AuditRecord } = await import('../server/src/models/AuditRecord.js');
 const { Product } = await import('../server/src/models/Product.js');
+const { Counter } = await import('../server/src/models/Counter.js');
 const { InventoryMovement } = await import('../server/src/models/InventoryMovement.js');
 const { LabelBatch } = await import('../server/src/models/LabelBatch.js');
 const { discountPercentageForEligiblePaise, calculateBillAmounts } = await import('../server/src/services/discountService.js');
+const { createProduct } = await import('../server/src/services/productService.js');
 const { monthKey, previousMonthKey } = await import('../server/src/utils/dates.js');
 const bcrypt = await import('bcryptjs');
 const currentTestPeriod = monthKey(new Date(), 'Asia/Kolkata');
@@ -31,14 +33,14 @@ let agent;
 before(async () => {
   mongo = await MongoMemoryServer.create();
   await connectDatabase(mongo.getUri());
-  await Promise.all([Customer.init(), Bill.init(), AuditRecord.init(), Owner.init(), LabelBatch.init()]);
+  await Promise.all([Customer.init(), Bill.init(), AuditRecord.init(), Owner.init(), LabelBatch.init(), Product.init(), Counter.init()]);
   await Owner.create({ email: 'owner@example.com', passwordHash: await bcrypt.hash('correct-horse-battery-staple', 10) });
   app = createApp({ mongoUri: mongo.getUri(), sessionStore: new session.MemoryStore() });
   agent = request.agent(app);
 });
 
 beforeEach(async () => {
-  await Promise.all([Customer.deleteMany({}), Bill.deleteMany({}), AuditRecord.deleteMany({}), Product.deleteMany({}), InventoryMovement.deleteMany({}), LabelBatch.deleteMany({})]);
+  await Promise.all([Customer.deleteMany({}), Bill.deleteMany({}), AuditRecord.deleteMany({}), Product.deleteMany({}), InventoryMovement.deleteMany({}), LabelBatch.deleteMany({}), Counter.deleteMany({ _id: 'product-identifiers' })]);
 });
 
 after(async () => {
@@ -68,6 +70,13 @@ test('private customer APIs reject unauthenticated requests', async () => {
   assert.equal(response.status, 401);
 });
 
+test('HTTPS Capacitor origin is allowed for production Android builds', async () => {
+  const response = await request(app).get('/api/health').set('Origin', 'https://localhost');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers['access-control-allow-origin'], 'https://localhost');
+  assert.equal(response.headers['access-control-allow-credentials'], 'true');
+});
+
 test('owner can login and register/search a normalized customer', async () => {
   const login = await agent.post('/api/auth/login').send({ email: 'owner@example.com', password: 'correct-horse-battery-staple' });
   assert.equal(login.status, 200);
@@ -89,6 +98,26 @@ test('owner can login and register/search a normalized customer', async () => {
   assert.equal(found.status, 200);
   assert.equal(found.body.total, 1);
   assert.equal(found.body.items[0].name, 'Anees');
+});
+
+test('products generate unique SKU and CODE128 barcode values, including concurrent creation', async () => {
+  const productInput = (name) => ({ name, category: 'eligible', price: 10000, specialPrice: 9000, stockQuantity: 1, lowStockThreshold: 1 });
+  const first = await createProduct(productInput('Generated Notebook'));
+  assert.match(first.sku, /^CM-\d{6}$/);
+  assert.match(first.barcode, /^CM\d{6}$/);
+  const concurrent = await Promise.all(Array.from({ length: 8 }, (_, index) => createProduct(productInput(`Concurrent Product ${index}`))));
+  const identifiers = [first, ...concurrent];
+  assert.equal(new Set(identifiers.map((product) => product.sku)).size, identifiers.length);
+  assert.equal(new Set(identifiers.map((product) => product.barcode)).size, identifiers.length);
+});
+
+test('manual product identifiers remain editable and duplicate values are rejected', async () => {
+  const body = { name: 'Manual Identifier Product', sku: 'HAND-001', barcode: 'HAND-BAR-001', category: 'excluded', price: 20000, specialPrice: 18000, stockQuantity: 0, lowStockThreshold: 1 };
+  const created = await createProduct(body);
+  assert.equal(created.sku, body.sku);
+  assert.equal(created.barcode, body.barcode);
+  await assert.rejects(() => createProduct({ ...body, name: 'Duplicate SKU Product', barcode: 'HAND-BAR-002' }), (error) => error.code === 'DUPLICATE_SKU');
+  await assert.rejects(() => createProduct({ ...body, name: 'Duplicate Barcode Product', sku: 'HAND-002' }), (error) => error.code === 'DUPLICATE_BARCODE');
 });
 
 test('duplicate normalized mobile is rejected by the unique index', async () => {
@@ -142,6 +171,89 @@ test('product billing uses special prices and reverses stock on cancellation', a
   assert.equal(cancelled.status, 200);
   assert.equal((await Product.findById(product._id)).stockQuantity, 5);
   assert.equal(await InventoryMovement.countDocuments({ productId: product._id, type: 'sale_reversal' }), 1);
+});
+
+test('manual bill lines are included in totals without stock movements and support explicit discount modes', async () => {
+  const csrf = (await agent.get('/api/auth/csrf')).body.csrfToken;
+  const customer = await agent.post('/api/customers').set('X-CSRF-Token', csrf).send({ name: 'Manual Item Customer', mobileNumber: '9876543225' });
+  const productResponse = await agent.post('/api/products').set('X-CSRF-Token', csrf).send({ name: 'Manual Test Product', sku: 'MANUAL-PRODUCT-001', barcode: '8901234567895', category: 'eligible', price: 200000, specialPrice: 180000, stockQuantity: 4, lowStockThreshold: 1 });
+  const product = productResponse.body.product;
+  const created = await agent.post('/api/bills').set('X-CSRF-Token', csrf).set('Idempotency-Key', 'manual-bill-key').send({ customerId: customer.body.customer.id, lineItems: [{ productId: product._id, quantity: 1 }], manualItems: [{ name: 'Gift wrapping', quantity: 2, unitPrice: 2500 }], discountMode: 'custom', customDiscountPercentage: 10 });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.bill.discountMode, 'custom');
+  assert.equal(created.body.bill.discountPercentage, 10);
+  assert.equal(created.body.bill.eligibleProductAmount, 180000);
+  assert.equal(created.body.bill.excludedProductAmount, 5000);
+  assert.equal(created.body.bill.manualAmount, 5000);
+  assert.equal(created.body.bill.grossTotal, 185000);
+  assert.equal(created.body.bill.discountAmount, 18000);
+  assert.equal(created.body.bill.finalPayableAmount, 167000);
+  assert.equal(created.body.bill.lineItems.filter((item) => item.type === 'manual').length, 1);
+  assert.equal((await Product.findById(product._id)).stockQuantity, 3);
+  assert.equal(await InventoryMovement.countDocuments({ productId: product._id, type: 'sale' }), 1);
+  const corrected = await agent.put(`/api/bills/${created.body.bill._id}`).set('X-CSRF-Token', csrf).send({ lineItems: [{ productId: product._id, quantity: 1 }], manualItems: [{ name: 'Gift wrapping', quantity: 3, unitPrice: 2500 }], reason: 'Added one wrapping service' });
+  assert.equal(corrected.status, 200);
+  assert.equal(corrected.body.bill.discountMode, 'custom');
+  assert.equal(corrected.body.bill.discountPercentage, 10);
+  assert.equal(corrected.body.bill.manualAmount, 7500);
+  assert.equal((await Product.findById(product._id)).stockQuantity, 3);
+  const cancelled = await agent.post(`/api/bills/${created.body.bill._id}/cancel`).set('X-CSRF-Token', csrf).send({ reason: 'Manual test cleanup' });
+  assert.equal(cancelled.status, 200);
+  assert.equal((await Product.findById(product._id)).stockQuantity, 4);
+  assert.equal(await InventoryMovement.countDocuments({ productId: product._id, type: 'sale_reversal' }), 1);
+});
+
+test('new line-item bills default to no discount unless a mode is selected', async () => {
+  const csrf = (await agent.get('/api/auth/csrf')).body.csrfToken;
+  const customer = await agent.post('/api/customers').set('X-CSRF-Token', csrf).send({ name: 'No Discount Customer', mobileNumber: '9876543226' });
+  const created = await agent.post('/api/bills').set('X-CSRF-Token', csrf).set('Idempotency-Key', 'no-discount-bill-key').send({ customerId: customer.body.customer.id, manualItems: [{ name: 'Consultation', quantity: 1, unitPrice: 100000 }] });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.bill.discountMode, 'none');
+  assert.equal(created.body.bill.discountPercentage, 0);
+  assert.equal(created.body.bill.eligibleProductAmount, 0);
+  assert.equal(created.body.bill.excludedProductAmount, 100000);
+  assert.equal(created.body.bill.manualAmount, 100000);
+  assert.equal(created.body.bill.finalPayableAmount, 100000);
+});
+
+test('manual item eligibility controls eligible and excluded totals', async () => {
+  const csrf = (await agent.get('/api/auth/csrf')).body.csrfToken;
+  const customer = await agent.post('/api/customers').set('X-CSRF-Token', csrf).send({ name: 'Manual Eligibility Customer', mobileNumber: '9876543228' });
+  const created = await agent.post('/api/bills').set('X-CSRF-Token', csrf).set('Idempotency-Key', 'manual-eligibility-key').send({
+    customerId: customer.body.customer.id,
+    manualItems: [
+      { name: 'Included service', quantity: 2, unitPrice: 2500, includeInEligibleItems: true },
+      { name: 'Excluded service', quantity: 1, unitPrice: 3000, includeInEligibleItems: false }
+    ],
+    discountMode: 'custom',
+    customDiscountType: 'percentage',
+    customDiscountValue: 10
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.bill.eligibleProductAmount, 5000);
+  assert.equal(created.body.bill.excludedProductAmount, 3000);
+  assert.equal(created.body.bill.manualAmount, 8000);
+  assert.deepEqual(created.body.bill.lineItems.map((item) => item.category), ['eligible', 'excluded']);
+  assert.equal(created.body.bill.discountAmount, 500);
+});
+
+test('fixed custom discounts apply only to eligible products and cannot exceed them', async () => {
+  const csrf = (await agent.get('/api/auth/csrf')).body.csrfToken;
+  const customer = await agent.post('/api/customers').set('X-CSRF-Token', csrf).send({ name: 'Fixed Discount Customer', mobileNumber: '9876543227' });
+  const eligible = await agent.post('/api/products').set('X-CSRF-Token', csrf).send({ name: 'Fixed Eligible Product', sku: 'FIXED-ELIGIBLE', barcode: 'FIXED-ELIGIBLE-001', category: 'eligible', price: 100000, specialPrice: 80000, stockQuantity: 2, lowStockThreshold: 1 });
+  const excluded = await agent.post('/api/products').set('X-CSRF-Token', csrf).send({ name: 'Fixed Excluded Product', sku: 'FIXED-EXCLUDED', barcode: 'FIXED-EXCLUDED-001', category: 'excluded', price: 50000, specialPrice: 50000, stockQuantity: 2, lowStockThreshold: 1 });
+  const created = await agent.post('/api/bills').set('X-CSRF-Token', csrf).set('Idempotency-Key', 'fixed-discount-bill-key').send({ customerId: customer.body.customer.id, lineItems: [{ productId: eligible.body.product._id, quantity: 1 }, { productId: excluded.body.product._id, quantity: 1 }], discountMode: 'custom', customDiscountType: 'fixed', customDiscountValue: 10000 });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.bill.customDiscountType, 'fixed');
+  assert.equal(created.body.bill.customDiscountValue, 10000);
+  assert.equal(created.body.bill.discountPercentage, 0);
+  assert.equal(created.body.bill.eligibleProductAmount, 80000);
+  assert.equal(created.body.bill.excludedProductAmount, 50000);
+  assert.equal(created.body.bill.discountAmount, 10000);
+  assert.equal(created.body.bill.finalPayableAmount, 120000);
+  const invalid = await agent.post('/api/bills').set('X-CSRF-Token', csrf).set('Idempotency-Key', 'fixed-discount-invalid-key').send({ customerId: customer.body.customer.id, lineItems: [{ productId: eligible.body.product._id, quantity: 1 }], discountMode: 'custom', customDiscountType: 'fixed', customDiscountValue: 80001 });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.body.error.code, 'INVALID_FIXED_DISCOUNT');
 });
 
 test('product bill correction adjusts stock by the quantity delta', async () => {

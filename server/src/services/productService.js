@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { Product } from '../models/Product.js';
+import { Counter } from '../models/Counter.js';
 import { InventoryMovement } from '../models/InventoryMovement.js';
 import { AppError } from '../utils/http.js';
 
@@ -20,6 +21,23 @@ const validateInput = ({ name, sku, barcode, category, price, specialPrice, stoc
   if (!['eligible', 'excluded'].includes(category)) throw new AppError(400, 'Category must be eligible or excluded', 'INVALID_PRODUCT');
   for (const [value, field] of [[price, 'price'], [specialPrice, 'specialPrice'], [stockQuantity, 'stockQuantity'], [lowStockThreshold, 'lowStockThreshold']]) positiveInteger(value, field);
   if (specialPrice > price) throw new AppError(400, 'Special price cannot exceed regular price', 'INVALID_PRODUCT');
+};
+
+const nextProductIdentifiers = async () => {
+  const counter = await Counter.findOneAndUpdate(
+    { _id: 'product-identifiers' },
+    { $inc: { sequence: 1 } },
+    { new: true, upsert: true, setDefaultsOnInsert: true }
+  ).lean();
+  const sequence = String(counter.sequence).padStart(6, '0');
+  return { sku: `CM-${sequence}`, barcode: `CM${sequence}` };
+};
+
+const duplicateProductError = (error) => {
+  const field = Object.keys(error.keyPattern ?? {})[0];
+  if (field === 'sku') return new AppError(409, 'SKU already exists', 'DUPLICATE_SKU');
+  if (field === 'barcode') return new AppError(409, 'Barcode already exists', 'DUPLICATE_BARCODE');
+  return error;
 };
 
 export const listProducts = async ({ q, active, page: rawPage, limit: rawLimit } = {}) => {
@@ -49,10 +67,40 @@ export const getProductByBarcode = async (barcode) => {
 };
 
 export const createProduct = async (input) => {
-  validateInput(input);
-  const product = await Product.create({ ...input, name: input.name.trim(), sku: input.sku.trim().toUpperCase(), barcode: input.barcode.trim() });
-  await InventoryMovement.create({ productId: product._id, type: 'opening', quantity: product.stockQuantity, stockAfter: product.stockQuantity, reason: 'Opening stock' });
-  return product.toObject();
+  const suppliedSku = typeof input.sku === 'string' && input.sku.trim() ? input.sku.trim().toUpperCase() : null;
+  const suppliedBarcode = typeof input.barcode === 'string' && input.barcode.trim() ? input.barcode.trim() : null;
+
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const generated = suppliedSku && suppliedBarcode ? {} : await nextProductIdentifiers();
+    const values = {
+      ...input,
+      name: input.name?.trim(),
+      sku: suppliedSku ?? generated.sku,
+      barcode: suppliedBarcode ?? generated.barcode
+    };
+    validateInput(values);
+
+    let product;
+    try {
+      product = await Product.create(values);
+    } catch (error) {
+      if (error?.code !== 11000) throw error;
+      const duplicateField = Object.keys(error.keyPattern ?? {})[0];
+      const generatedCollision = (duplicateField === 'sku' && !suppliedSku) || (duplicateField === 'barcode' && !suppliedBarcode);
+      if (generatedCollision) continue;
+      throw duplicateProductError(error);
+    }
+
+    try {
+      await InventoryMovement.create({ productId: product._id, type: 'opening', quantity: product.stockQuantity, stockAfter: product.stockQuantity, reason: 'Opening stock' });
+    } catch (error) {
+      await Product.deleteOne({ _id: product._id });
+      throw error;
+    }
+    return product.toObject();
+  }
+
+  throw new AppError(409, 'Unable to generate unique product identifiers', 'PRODUCT_IDENTIFIER_CONFLICT');
 };
 
 export const updateProduct = async (id, input) => {

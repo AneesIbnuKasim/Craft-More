@@ -32,7 +32,7 @@ const validateIdempotencyKey = (value) => {
   return value;
 };
 
-const requestHash = ({ customerId, billDate: date, eligibleProductAmount, excludedProductAmount, lineItems }) => crypto.createHash('sha256').update(JSON.stringify({ customerId: String(customerId), billDate: date ? date.toISOString() : null, eligibleProductAmount, excludedProductAmount, lineItems: lineItems ?? null })).digest('hex');
+const requestHash = ({ customerId, billDate: date, eligibleProductAmount, excludedProductAmount, manualAmount, lineItems, manualItems, discountMode, customDiscountType, customDiscountValue }) => crypto.createHash('sha256').update(JSON.stringify({ customerId: String(customerId), billDate: date ? date.toISOString() : null, eligibleProductAmount, excludedProductAmount, manualAmount, lineItems: lineItems ?? null, manualItems: manualItems ?? null, discountMode, customDiscountType, customDiscountValue })).digest('hex');
 
 const lineItemQuantity = (value) => {
   if (!Number.isInteger(value) || value < 1) throw new AppError(400, 'Line item quantity must be a positive integer', 'INVALID_LINE_ITEM');
@@ -43,6 +43,28 @@ const lineItemAmount = (value, field) => {
   if (!Number.isInteger(value) || value < 0) throw new AppError(400, `${field} must be a non-negative integer number of paise`, 'INVALID_LINE_ITEM');
   return value;
 };
+
+const discountMode = (value, legacy = false) => {
+  const mode = value === undefined ? (legacy ? 'tier' : 'none') : value;
+  if (!['tier', 'custom', 'none'].includes(mode)) throw new AppError(400, 'discountMode must be tier, custom, or none', 'INVALID_DISCOUNT_MODE');
+  return mode;
+};
+
+const customDiscount = (value) => {
+  const percentage = value === undefined ? 0 : Number(value);
+  if (!Number.isFinite(percentage) || percentage < 0 || percentage > 100) throw new AppError(400, 'customDiscountPercentage must be between 0 and 100', 'INVALID_DISCOUNT_PERCENTAGE');
+  return percentage;
+};
+
+const customDiscountType = (value) => {
+  const type = value === undefined ? 'percentage' : value;
+  if (!['percentage', 'fixed'].includes(type)) throw new AppError(400, 'customDiscountType must be percentage or fixed', 'INVALID_DISCOUNT_TYPE');
+  return type;
+};
+
+const customDiscountValue = (value, type) => type === 'fixed'
+  ? amount(value === undefined ? 0 : Number(value), 'customDiscountValue')
+  : customDiscount(value);
 
 const resolveLineItems = async (rawItems) => {
   if (!Array.isArray(rawItems) || rawItems.length === 0) throw new AppError(400, 'At least one product line is required', 'INVALID_LINE_ITEMS');
@@ -62,9 +84,31 @@ const resolveLineItems = async (rawItems) => {
     const specialUnitPrice = product.specialPrice;
     const unitPrice = override === undefined ? specialUnitPrice : lineItemAmount(override, 'unitPrice');
     const lineTotal = unitPrice * quantity;
-    lineItems.push({ productId, name: product.name, barcode: product.barcode, category: product.category, quantity, regularUnitPrice: product.price, specialUnitPrice, unitPrice, specialSaving: Math.max(product.price - unitPrice, 0) * quantity, lineTotal });
+    lineItems.push({ type: 'product', productId, name: product.name, barcode: product.barcode, category: product.category, quantity, regularUnitPrice: product.price, specialUnitPrice, unitPrice, specialSaving: Math.max(product.price - unitPrice, 0) * quantity, lineTotal });
   }
   return lineItems;
+};
+
+const resolveManualItems = (rawItems) => {
+  if (rawItems === undefined) return [];
+  if (!Array.isArray(rawItems)) throw new AppError(400, 'manualItems must be an array', 'INVALID_MANUAL_ITEMS');
+  return rawItems.map((raw) => {
+    if (typeof raw?.name !== 'string' || raw.name.trim().length < 1 || raw.name.trim().length > 120) throw new AppError(400, 'Manual item name must be between 1 and 120 characters', 'INVALID_MANUAL_ITEM');
+    const quantity = lineItemQuantity(Number(raw.quantity));
+    const unitPrice = lineItemAmount(Number(raw.unitPrice), 'Manual unitPrice');
+    const category = raw.includeInEligibleItems === true ? 'eligible' : 'excluded';
+    return { type: 'manual', name: raw.name.trim(), barcode: '', category, quantity, regularUnitPrice: unitPrice, specialUnitPrice: unitPrice, unitPrice, specialSaving: 0, lineTotal: unitPrice * quantity };
+  });
+};
+
+const discountFor = (mode, type, value, eligibility, eligibleProductAmount) => {
+  if (mode === 'tier') return { percentage: eligibility.discountPercentage };
+  if (mode === 'custom' && type === 'fixed') {
+    if (value > eligibleProductAmount) throw new AppError(400, 'Fixed discount cannot exceed the eligible product amount', 'INVALID_FIXED_DISCOUNT');
+    return { percentage: 0, fixedAmount: value };
+  }
+  if (mode === 'custom') return { percentage: value };
+  return { percentage: 0 };
 };
 
 const reserveStock = async (lineItems) => {
@@ -85,6 +129,7 @@ const reserveStock = async (lineItems) => {
 
 const restoreStock = async (lineItems, billId, reason = 'Sale reversal') => {
   for (const item of lineItems ?? []) {
+    if (!item.productId) continue;
     const product = await Product.findByIdAndUpdate(item.productId, { $inc: { stockQuantity: item.quantity } }, { new: true }).lean();
     if (product) await InventoryMovement.create({ productId: product._id, type: 'sale_reversal', quantity: item.quantity, stockAfter: product.stockQuantity, billId, reason });
   }
@@ -92,8 +137,8 @@ const restoreStock = async (lineItems, billId, reason = 'Sale reversal') => {
 
 const adjustStockForCorrection = async (oldItems, newItems, billId) => {
   const quantities = new Map();
-  for (const item of oldItems ?? []) quantities.set(String(item.productId), (quantities.get(String(item.productId)) ?? 0) - item.quantity);
-  for (const item of newItems ?? []) quantities.set(String(item.productId), (quantities.get(String(item.productId)) ?? 0) + item.quantity);
+  for (const item of oldItems ?? []) if (item.productId) quantities.set(String(item.productId), (quantities.get(String(item.productId)) ?? 0) - item.quantity);
+  for (const item of newItems ?? []) if (item.productId) quantities.set(String(item.productId), (quantities.get(String(item.productId)) ?? 0) + item.quantity);
   const applied = [];
   try {
     for (const [productId, delta] of quantities) {
@@ -130,14 +175,21 @@ const getCustomerOrFail = async (id) => {
   return customer;
 };
 
-export const createBill = async ({ customerId, billDate: rawDate, eligibleProductAmount: rawEligible, excludedProductAmount: rawExcluded, lineItems: rawLineItems, idempotencyKey }, timeZone) => {
+export const createBill = async ({ customerId, billDate: rawDate, eligibleProductAmount: rawEligible, excludedProductAmount: rawExcluded, lineItems: rawLineItems, manualItems: rawManualItems, discountMode: rawDiscountMode, customDiscountPercentage: rawCustomPercentage, customDiscountType: rawCustomType, customDiscountValue: rawCustomValue, idempotencyKey }, timeZone) => {
   const customerObjectId = objectId(customerId, 'customer');
   const key = validateIdempotencyKey(idempotencyKey);
   const date = billDate(rawDate);
-  const lineItems = rawLineItems ? await resolveLineItems(rawLineItems) : null;
+  const productItems = rawLineItems === undefined ? [] : (rawLineItems.length ? await resolveLineItems(rawLineItems) : []);
+  const manualItems = resolveManualItems(rawManualItems);
+  if (!productItems.length && !manualItems.length && rawLineItems) throw new AppError(400, 'At least one product or manual line is required', 'INVALID_LINE_ITEMS');
+  const lineItems = productItems.length || manualItems.length ? [...productItems, ...manualItems] : null;
   const eligibleProductAmount = lineItems ? lineItems.filter((item) => item.category === 'eligible').reduce((sum, item) => sum + item.lineTotal, 0) : amount(rawEligible, 'eligibleProductAmount');
   const excludedProductAmount = lineItems ? lineItems.filter((item) => item.category === 'excluded').reduce((sum, item) => sum + item.lineTotal, 0) : amount(rawExcluded, 'excludedProductAmount');
-  const hash = requestHash({ customerId: customerObjectId, billDate: rawDate === undefined ? null : date, eligibleProductAmount, excludedProductAmount, lineItems });
+  const manualAmount = lineItems ? manualItems.reduce((sum, item) => sum + item.lineTotal, 0) : 0;
+  const mode = discountMode(rawDiscountMode, !lineItems);
+  const type = customDiscountType(rawCustomType);
+  const value = rawCustomValue === undefined && rawCustomType === undefined ? customDiscount(rawCustomPercentage) : customDiscountValue(rawCustomValue, type);
+  const hash = requestHash({ customerId: customerObjectId, billDate: rawDate === undefined ? null : date, eligibleProductAmount, excludedProductAmount, manualAmount, lineItems: productItems, manualItems, discountMode: mode, customDiscountType: type, customDiscountValue: value });
   const existing = await Bill.findOne({ idempotencyKey: key });
   if (existing) {
     if (existing.requestHash !== hash) throw new AppError(409, 'Idempotency-Key was already used for a different bill', 'IDEMPOTENCY_KEY_REUSED');
@@ -145,11 +197,12 @@ export const createBill = async ({ customerId, billDate: rawDate, eligibleProduc
   }
   await getCustomerOrFail(customerObjectId);
   const eligibility = await eligibilityFor(customerObjectId, date, timeZone);
-  const calculated = calculateBillAmounts({ eligibleProductAmount, excludedProductAmount, discountPercentage: eligibility.discountPercentage });
-  const reserved = lineItems ? await reserveStock(lineItems) : null;
+  const discount = discountFor(mode, type, value, eligibility, eligibleProductAmount);
+  const calculated = calculateBillAmounts({ eligibleProductAmount, excludedProductAmount, manualAmount, discountPercentage: discount.percentage, fixedDiscountAmount: discount.fixedAmount });
+  const reserved = productItems.length ? await reserveStock(productItems) : null;
   const document = {
     billNumber: await nextBillNumber(), customerId: customerObjectId, billDate: date, reportingMonth: monthKey(date, timeZone),
-    eligibleProductAmount, excludedProductAmount, lineItems: reserved ?? [], ...calculated, discountPercentage: eligibility.discountPercentage, status: 'valid', idempotencyKey: key, requestHash: hash
+    eligibleProductAmount, excludedProductAmount, manualAmount, lineItems: reserved ? [...reserved, ...manualItems] : manualItems, ...calculated, discountMode: mode, customDiscountType: type, customDiscountValue: value, discountPercentage: discount.percentage, status: 'valid', idempotencyKey: key, requestHash: hash
   };
   try {
     const bill = await Bill.create(document);
@@ -208,16 +261,29 @@ export const correctBill = async (id, changes, timeZone) => {
   const current = await Bill.findById(billId);
   if (!current) throw new AppError(404, 'Bill not found', 'BILL_NOT_FOUND');
   if (current.status !== 'valid') throw new AppError(409, 'Cancelled bills cannot be corrected', 'BILL_NOT_ACTIVE');
-  if (current.lineItems?.length && !Array.isArray(changes?.lineItems)) throw new AppError(400, 'Product bills must be edited with product line items', 'LINE_ITEM_CORRECTION_REQUIRED');
+  if (current.lineItems?.length && !Array.isArray(changes?.lineItems) && !Array.isArray(changes?.manualItems)) throw new AppError(400, 'Product bills must be edited with line items', 'LINE_ITEM_CORRECTION_REQUIRED');
   if (typeof changes?.reason !== 'string' || changes.reason.trim().length < 3) throw new AppError(400, 'A correction reason is required', 'REASON_REQUIRED');
   const date = billDate(changes.billDate ?? current.billDate);
-  const productBill = current.lineItems?.length || Array.isArray(changes?.lineItems);
-  const lineItems = productBill ? await resolveLineItems(changes.lineItems ?? current.lineItems) : null;
+  const productBill = current.lineItems?.length || Array.isArray(changes?.lineItems) || Array.isArray(changes?.manualItems);
+  const requestedProducts = changes.lineItems ?? (current.lineItems ?? []).filter((item) => item.productId).map((item) => ({ productId: item.productId, quantity: item.quantity, unitPrice: item.unitPrice }));
+  const productItems = productBill
+    ? (requestedProducts.length ? await resolveLineItems(requestedProducts) : [])
+    : [];
+  const manualItems = productBill
+    ? (changes.manualItems === undefined ? (current.lineItems ?? []).filter((item) => !item.productId).map((item) => ({ ...item, type: 'manual', category: item.category === 'eligible' ? 'eligible' : 'excluded' })) : resolveManualItems(changes.manualItems))
+    : [];
+  const lineItems = productBill ? [...productItems, ...manualItems] : null;
+  const manualAmount = productBill ? manualItems.reduce((sum, item) => sum + item.lineTotal, 0) : 0;
   const eligibleProductAmount = lineItems ? lineItems.filter((item) => item.category === 'eligible').reduce((sum, item) => sum + item.lineTotal, 0) : amount(changes.eligibleProductAmount ?? current.eligibleProductAmount, 'eligibleProductAmount');
   const excludedProductAmount = lineItems ? lineItems.filter((item) => item.category === 'excluded').reduce((sum, item) => sum + item.lineTotal, 0) : amount(changes.excludedProductAmount ?? current.excludedProductAmount, 'excludedProductAmount');
   const eligibility = await eligibilityFor(current.customerId, date, timeZone, current._id);
-  const calculated = calculateBillAmounts({ eligibleProductAmount, excludedProductAmount, discountPercentage: eligibility.discountPercentage });
-  const updatedValues = { billDate: date, reportingMonth: monthKey(date, timeZone), eligibleProductAmount, excludedProductAmount, ...(lineItems ? { lineItems } : {}), ...calculated, discountPercentage: eligibility.discountPercentage };
+  const mode = discountMode(changes.discountMode ?? current.discountMode, false);
+  const type = customDiscountType(changes.customDiscountType ?? current.customDiscountType);
+  const inheritedValue = mode === 'custom' && current.customDiscountType === 'fixed' ? current.customDiscountValue : current.discountPercentage;
+  const value = changes.customDiscountValue === undefined && changes.customDiscountType === undefined ? (mode === 'custom' && type === 'fixed' ? customDiscountValue(inheritedValue, type) : customDiscount(changes.customDiscountPercentage ?? (mode === 'custom' ? inheritedValue : 0))) : customDiscountValue(changes.customDiscountValue, type);
+  const discount = discountFor(mode, type, value, eligibility, eligibleProductAmount);
+  const calculated = calculateBillAmounts({ eligibleProductAmount, excludedProductAmount, manualAmount, discountPercentage: discount.percentage, fixedDiscountAmount: discount.fixedAmount });
+  const updatedValues = { billDate: date, reportingMonth: monthKey(date, timeZone), eligibleProductAmount, excludedProductAmount, manualAmount, ...(lineItems ? { lineItems } : {}), ...calculated, discountMode: mode, customDiscountType: type, customDiscountValue: value, discountPercentage: discount.percentage };
   const previousValues = { billDate: current.billDate, reportingMonth: current.reportingMonth, eligibleProductAmount: current.eligibleProductAmount, excludedProductAmount: current.excludedProductAmount, lineItems: current.lineItems, grossTotal: current.grossTotal, discountPercentage: current.discountPercentage, discountAmount: current.discountAmount, finalPayableAmount: current.finalPayableAmount };
   if (lineItems) await adjustStockForCorrection(current.lineItems, lineItems, billId);
   const updated = await Bill.findOneAndUpdate({ _id: billId, status: 'valid', updatedAt: current.updatedAt }, { $set: { ...updatedValues, updatedAt: new Date() } }, { new: true, runValidators: true });

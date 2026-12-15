@@ -53,3 +53,13 @@ test('label preview sends the selected template and validates returned labels', 
   assert.match(printing, /api\.previewLabels\(labelPayload\(\), template\)/);
   assert.match(printing, /Array\.isArray\(result\?\.labels\)/);
 });
+
+test('label printing exposes independent PDF export actions', () => {
+  assert.match(printing, /Export labels to PDF/);
+  assert.match(printing, /Download PDF/);
+  assert.match(printing, /Open PDF/);
+  assert.match(printing, /Share PDF/);
+  assert.match(printing, /createLabelPdf\(result\.labels/);
+  assert.match(printing, /Unable to save the PDF/);
+  assert.match(printing, /Unable to open the PDF/);
+});

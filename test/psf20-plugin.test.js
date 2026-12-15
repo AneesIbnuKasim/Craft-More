@@ -25,6 +25,12 @@ test('PSF20 native plugin exposes the Stage 1 and Stage 2 surface', () => {
   assert.match(source, /\[PSF20_PRINT\] bitmapDecoded/);
   assert.match(source, /\[PSF20_PRINT\] bitmapResized/);
   assert.match(source, /\[PSF20_PRINT\] rasterEncoded/);
+  assert.match(source, /\[PSF20_PRINT\] bitmapBounds/);
+  assert.match(source, /originalFirstNonWhiteRow/);
+  assert.match(source, /processedLastNonWhiteRow/);
+  assert.match(source, /rasterCommandBytes/);
+  assert.match(source, /firstNonWhiteRow\(Bitmap bitmap\)/);
+  assert.match(source, /lastNonWhiteRow\(Bitmap bitmap\)/);
   assert.match(source, /transmitImageCommand/);
   assert.match(source, /OutputStream output/);
   assert.match(source, /output\.write\(command\)/);
@@ -33,6 +39,7 @@ test('PSF20 native plugin exposes the Stage 1 and Stage 2 surface', () => {
   assert.match(source, /physicalConfirmation/);
   assert.match(source, /PrinterCommands\.FEED_LINE/);
   assert.match(source, /\[PSF20_PRINT\] jobStarted/);
+  assert.match(source, /diagnostic=/);
   assert.match(source, /\[PSF20_PRINT\] jobCompleted/);
   assert.match(source, /UUID\.randomUUID/);
   assert.match(source, /productId/);

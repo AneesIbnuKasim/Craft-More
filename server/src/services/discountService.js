@@ -6,10 +6,11 @@ export const discountPercentageForEligiblePaise = (eligiblePaise) => {
   return 0;
 };
 
-export const calculateBillAmounts = ({ eligibleProductAmount, excludedProductAmount, discountPercentage }) => {
-  if (![eligibleProductAmount, excludedProductAmount].every((value) => Number.isInteger(value) && value >= 0)) throw new Error('Amounts must be non-negative integer paise values');
-  if (![0, 8, 10, 12].includes(discountPercentage)) throw new Error('Invalid discount percentage');
+export const calculateBillAmounts = ({ eligibleProductAmount, excludedProductAmount, manualAmount = 0, discountPercentage, fixedDiscountAmount }) => {
+  if (![eligibleProductAmount, excludedProductAmount, manualAmount].every((value) => Number.isInteger(value) && value >= 0)) throw new Error('Amounts must be non-negative integer paise values');
+  if (!Number.isFinite(discountPercentage) || discountPercentage < 0 || discountPercentage > 100) throw new Error('Invalid discount percentage');
+  if (fixedDiscountAmount !== undefined && (!Number.isInteger(fixedDiscountAmount) || fixedDiscountAmount < 0 || fixedDiscountAmount > eligibleProductAmount)) throw new Error('Invalid fixed discount amount');
   const grossTotal = eligibleProductAmount + excludedProductAmount;
-  const discountAmount = Math.round(eligibleProductAmount * discountPercentage / 100);
+  const discountAmount = fixedDiscountAmount ?? Math.round(eligibleProductAmount * discountPercentage / 100);
   return { grossTotal, discountAmount, finalPayableAmount: grossTotal - discountAmount };
 };

@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothSocket;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Color;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -396,6 +397,7 @@ public class PSF20PrinterPlugin extends Plugin {
         String printJobId = UUID.randomUUID().toString();
         String productId = call.getString("productId", "unknown");
         String sku = call.getString("sku", "");
+        boolean diagnostic = call.getBoolean("diagnostic", false);
         synchronized (this) {
             if (printInProgress) {
                 call.reject("Another print job is already in progress", "PRINT_IN_PROGRESS");
@@ -410,7 +412,7 @@ public class PSF20PrinterPlugin extends Plugin {
         try {
             BluetoothSocket socket = connectedSocket;
             boolean socketBefore = socket != null && socket.isConnected();
-            Log.i(TAG, "[PSF20_PRINT] jobStarted jobId=" + printJobId + ", productId=" + productId + ", sku=" + sku + ", printerName=" + connectedDeviceName + ", address=" + connectedAddress + ", copies=" + copies + ", targetMm=50x25, socketBefore=" + socketBefore);
+            Log.i(TAG, "[PSF20_PRINT] jobStarted jobId=" + printJobId + ", diagnostic=" + diagnostic + ", productId=" + productId + ", sku=" + sku + ", printerName=" + connectedDeviceName + ", address=" + connectedAddress + ", copies=" + copies + ", targetMm=50x25, socketBefore=" + socketBefore);
             if (socket == null || !socket.isConnected()) {
                 call.reject("Connect to the PSF20 printer before printing", "PRINTER_NOT_CONNECTED");
                 return;
@@ -423,6 +425,7 @@ public class PSF20PrinterPlugin extends Plugin {
             Log.i(TAG, "[PSF20_PRINT] bitmapResized jobId=" + printJobId + ", width=" + resized.getWidth() + ", height=" + resized.getHeight());
             processed = printer.prepareImageForPrint(resized);
             Log.i(TAG, "[PSF20_PRINT] bitmapProcessed jobId=" + printJobId + ", width=" + processed.getWidth() + ", height=" + processed.getHeight());
+            Log.i(TAG, "[PSF20_PRINT] bitmapBounds jobId=" + printJobId + ", originalWidth=" + source.getWidth() + ", originalHeight=" + source.getHeight() + ", originalFirstNonWhiteRow=" + firstNonWhiteRow(source) + ", originalLastNonWhiteRow=" + lastNonWhiteRow(source) + ", processedFirstNonWhiteRow=" + firstNonWhiteRow(processed) + ", processedLastNonWhiteRow=" + lastNonWhiteRow(processed));
             byte[] command = Utils.decodeBitmap(processed);
             if (command == null || command.length == 0) {
                 throw new IllegalArgumentException("The bitmap could not be converted to printer commands");
@@ -431,7 +434,7 @@ public class PSF20PrinterPlugin extends Plugin {
             Log.i(TAG, "[PSF20_PRINT] rasterEncoded jobId=" + printJobId + ", commandBytes=" + command.length + ", rowBytes=" + rowBytes + ", rowCount=" + processed.getHeight());
 
             int requestedBytes = command.length * copies;
-            Log.i(TAG, "[PSF20_PRINT] transmissionStarted jobId=" + printJobId + ", requestedBytes=" + requestedBytes + ", feedBytesPerCopy=0, socketId=" + socketIdentity(socket));
+            Log.i(TAG, "[PSF20_PRINT] transmissionStarted jobId=" + printJobId + ", rasterCommandBytes=" + command.length + ", requestedBytes=" + requestedBytes + ", feedBytesPerCopy=0, socketId=" + socketIdentity(socket));
             int writtenBytes = transmitImageCommand(socket, command, copies, printJobId);
             boolean socketAfter = socket.isConnected();
             Log.i(TAG, "[PSF20_PRINT] transmissionCompleted jobId=" + printJobId + ", bytesWritten=" + writtenBytes + ", flushCompleted=true, socketAfter=" + socketAfter);
@@ -492,6 +495,28 @@ public class PSF20PrinterPlugin extends Plugin {
         } catch (IllegalArgumentException error) {
             return 0;
         }
+    }
+
+    private int firstNonWhiteRow(Bitmap bitmap) {
+        for (int row = 0; row < bitmap.getHeight(); row += 1) {
+            for (int column = 0; column < bitmap.getWidth(); column += 1) {
+                if (isNonWhite(bitmap.getPixel(column, row))) return row;
+            }
+        }
+        return -1;
+    }
+
+    private int lastNonWhiteRow(Bitmap bitmap) {
+        for (int row = bitmap.getHeight() - 1; row >= 0; row -= 1) {
+            for (int column = 0; column < bitmap.getWidth(); column += 1) {
+                if (isNonWhite(bitmap.getPixel(column, row))) return row;
+            }
+        }
+        return -1;
+    }
+
+    private boolean isNonWhite(int pixel) {
+        return Color.alpha(pixel) > 0 && (Color.red(pixel) < 245 || Color.green(pixel) < 245 || Color.blue(pixel) < 245);
     }
 
     private int transmitImageCommand(BluetoothSocket socket, byte[] command, int copies, String printJobId) throws IOException {

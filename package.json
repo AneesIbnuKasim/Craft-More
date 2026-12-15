@@ -11,9 +11,11 @@
     "test": "node --test",
     "test:watch": "node --test --watch",
     "android:build": "node scripts/build-android.mjs",
+    "android:build:local": "ANDROID_API_MODE=adb-reverse node scripts/build-android.mjs",
+    "android:build:production": "ANDROID_API_MODE=production node scripts/build-android.mjs",
     "android:reverse": "node scripts/android-reverse.mjs",
     "android:open": "npx cap open android",
-    "android:run": "npm run android:build && npx cap run android"
+    "android:run": "npm run android:build:local && npx cap run android"
   },
   "engines": {
     "node": ">=20"
@@ -21,6 +23,9 @@
   "dependencies": {
     "@capacitor/android": "^7.6.10",
     "@capacitor/core": "^7.6.10",
+    "@capacitor/filesystem": "^7.1.9",
+    "@capacitor/share": "^7.0.4",
+    "@capawesome-team/capacitor-file-opener": "^7.0.1",
     "bcryptjs": "^3.0.2",
     "connect-mongo": "^5.1.0",
     "cors": "^2.8.5",
