@@ -10,6 +10,9 @@
   },
   "dependencies": {
     "@capacitor/core": "^7.6.10",
+    "@capacitor/filesystem": "^7.1.9",
+    "@capacitor/share": "^7.0.4",
+    "@capawesome-team/capacitor-file-opener": "^7.0.1",
     "@vitejs/plugin-react": "^5.0.4",
     "jsbarcode": "^3.12.3",
     "react": "^19.1.1",
