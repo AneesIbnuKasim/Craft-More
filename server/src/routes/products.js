@@ -5,7 +5,7 @@ import { createLabelBatch, getLabelBatch, getProductLabel, listLabelBatches, mar
 
 export const productRouter = Router();
 
-productRouter.get('/products', asyncHandler(async (req, res) => res.json(await listProducts(req.query))));
+productRouter.get('/', asyncHandler(async (req, res) => res.json(await listProducts(req.query))));
 productRouter.get('/barcode/:barcode', asyncHandler(async (req, res) => res.json({ product: await getProductByBarcode(req.params.barcode) })));
 productRouter.get('/labels/history', asyncHandler(async (req, res) => res.json(await listLabelBatches(req.ownerId, req.query))));
 productRouter.get('/labels/history/:id', asyncHandler(async (req, res) => res.json(await getLabelBatch(req.params.id, req.ownerId))));

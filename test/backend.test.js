@@ -1,5 +1,6 @@
 import test, { before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import session from 'express-session';
 import request from 'supertest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
@@ -25,6 +26,7 @@ const { createProduct } = await import('../server/src/services/productService.js
 const { monthKey, previousMonthKey } = await import('../server/src/utils/dates.js');
 const bcrypt = await import('bcryptjs');
 const currentTestPeriod = monthKey(new Date(), 'Asia/Kolkata');
+const productRouteSource = fs.readFileSync(new URL('../server/src/routes/products.js', import.meta.url), 'utf8');
 
 let mongo;
 let app;
@@ -119,6 +121,11 @@ test('products generate unique SKU and CODE128 barcode values, including concurr
   const identifiers = [first, ...concurrent];
   assert.equal(new Set(identifiers.map((product) => product.sku)).size, identifiers.length);
   assert.equal(new Set(identifiers.map((product) => product.barcode)).size, identifiers.length);
+});
+
+test('product catalogue route matches its /api/products mount point', () => {
+  assert.match(productRouteSource, /productRouter\.get\('\/', asyncHandler/);
+  assert.doesNotMatch(productRouteSource, /productRouter\.get\('\/products', asyncHandler/);
 });
 
 test('manual product identifiers remain editable and duplicate values are rejected', async () => {
