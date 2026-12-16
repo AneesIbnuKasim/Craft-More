@@ -99,6 +99,7 @@ test('Capacitor registers the PSF20 plugin and browser service guards native cal
   const service = fs.readFileSync(servicePath, 'utf8');
 
   assert.match(activity, /registerPlugin\(PSF20PrinterPlugin\.class\)/);
+  assert.match(activity, /setAcceptCookie\(true\)/);
   assert.match(activity, /setAcceptThirdPartyCookies/);
   assert.match(service, /registerPlugin\('PSF20Printer'\)/);
   assert.match(service, /Bluetooth printing is available in the Android app only/);

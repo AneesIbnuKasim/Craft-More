@@ -6,7 +6,7 @@ import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { env } from './config/env.js';
+import { env, sessionCookieOptions } from './config/env.js';
 import { authRouter } from './routes/auth.js';
 import { customerRouter } from './routes/customers.js';
 import { billRouter } from './routes/bills.js';
@@ -39,7 +39,7 @@ export const createApp = ({ mongoUri = env.mongoUri, sessionStore, clientOrigin 
     resave: false,
     saveUninitialized: false,
     rolling: true,
-    cookie: { httpOnly: true, secure: env.cookieSecure, sameSite: env.cookieSameSite, domain: env.cookieDomain, maxAge: 1000 * 60 * 60 * 24 * env.sessionTtlDays }
+    cookie: sessionCookieOptions({ secure: env.cookieSecure, sameSite: env.cookieSameSite, domain: env.cookieDomain, maxAge: 1000 * 60 * 60 * 24 * env.sessionTtlDays })
   }));
   app.get('/api/health', (req, res) => res.json({ ok: true }));
   app.use('/api/auth', authRouter);

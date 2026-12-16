@@ -78,20 +78,30 @@ test('HTTPS Capacitor origin is allowed for production Android builds', async ()
 });
 
 test('owner can login and register/search a normalized customer', async () => {
-  const login = await agent.post('/api/auth/login').send({ email: 'owner@example.com', password: 'correct-horse-battery-staple' });
+  const origin = 'https://localhost';
+  const preflight = await request(app).options('/api/auth/login').set('Origin', origin).set('Access-Control-Request-Method', 'POST').set('Access-Control-Request-Headers', 'content-type');
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers['access-control-allow-origin'], origin);
+  assert.equal(preflight.headers['access-control-allow-credentials'], 'true');
+  const login = await agent.post('/api/auth/login').set('Origin', origin).send({ email: 'owner@example.com', password: 'correct-horse-battery-staple' });
   assert.equal(login.status, 200);
   const sessionCookie = login.headers['set-cookie']?.find((cookie) => cookie.startsWith('craft_more.sid='));
   assert.ok(sessionCookie);
   assert.match(sessionCookie, /; Path=\//i);
   assert.match(sessionCookie, /; HttpOnly/i);
   assert.match(sessionCookie, /; Expires=/i);
+  assert.doesNotMatch(sessionCookie, /; Domain=/i);
+  assert.doesNotMatch(sessionCookie, /; Domain=Empty/i);
   assert.doesNotMatch(sessionCookie, /; Secure/i);
   assert.match(sessionCookie, /; SameSite=Lax/i);
-  const me = await agent.get('/api/auth/me');
+  const me = await agent.get('/api/auth/me').set('Origin', origin);
   assert.equal(me.status, 200);
-  const csrf = await agent.get('/api/auth/csrf');
+  const csrf = await agent.get('/api/auth/csrf').set('Origin', origin);
   assert.equal(csrf.status, 200);
-  const created = await agent.post('/api/customers').set('X-CSRF-Token', csrf.body.csrfToken).send({ name: 'Anees', mobileNumber: '+91 98765 43210' });
+  const protectedWithoutCsrf = await agent.post('/api/customers').set('Origin', origin).send({ name: 'Rejected CSRF Customer', mobileNumber: '9876543230' });
+  assert.equal(protectedWithoutCsrf.status, 403);
+  assert.equal(protectedWithoutCsrf.body.error.code, 'INVALID_CSRF_TOKEN');
+  const created = await agent.post('/api/customers').set('Origin', origin).set('X-CSRF-Token', csrf.body.csrfToken).send({ name: 'Anees', mobileNumber: '+91 98765 43210' });
   assert.equal(created.status, 201);
   assert.equal(created.body.customer.mobileNumber, '9876543210');
   const found = await agent.get('/api/customers/search?q=987654');

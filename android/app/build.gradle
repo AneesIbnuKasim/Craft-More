@@ -1,5 +1,16 @@
 apply plugin: 'com.android.application'
 
+def releaseSigningProperties = new Properties()
+def releaseSigningPropertiesFile = rootProject.file('keystore.properties')
+if (releaseSigningPropertiesFile.exists()) {
+    releaseSigningPropertiesFile.withInputStream { releaseSigningProperties.load(it) }
+}
+
+def releaseKeystoreFile = releaseSigningProperties.getProperty('storeFile') ?: System.getenv('CRAFT_MORE_KEYSTORE_FILE')
+def releaseKeystorePassword = releaseSigningProperties.getProperty('storePassword') ?: System.getenv('CRAFT_MORE_KEYSTORE_PASSWORD')
+def releaseKeyAlias = releaseSigningProperties.getProperty('keyAlias') ?: System.getenv('CRAFT_MORE_KEY_ALIAS')
+def releaseKeyPassword = releaseSigningProperties.getProperty('keyPassword') ?: System.getenv('CRAFT_MORE_KEY_PASSWORD')
+
 android {
     namespace "com.craftmore.pos"
     compileSdk rootProject.ext.compileSdkVersion
@@ -16,8 +27,20 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        release {
+            if (!releaseKeystoreFile || !releaseKeystorePassword || !releaseKeyAlias || !releaseKeyPassword) {
+                throw new GradleException('Release signing is not configured. Set CRAFT_MORE_KEYSTORE_FILE, CRAFT_MORE_KEYSTORE_PASSWORD, CRAFT_MORE_KEY_ALIAS, and CRAFT_MORE_KEY_PASSWORD or provide android/keystore.properties.')
+            }
+            storeFile file(releaseKeystoreFile)
+            storePassword releaseKeystorePassword
+            keyAlias releaseKeyAlias
+            keyPassword releaseKeyPassword
+        }
+    }
     buildTypes {
         release {
+            signingConfig signingConfigs.release
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

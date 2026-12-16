@@ -6,6 +6,26 @@ const required = (name) => {
   return value;
 };
 
+const cookieDomainPlaceholders = new Set(['empty', 'none', 'null', 'undefined', 'false', 'n/a', 'na', '-']);
+
+export const normalizeCookieDomain = (value) => {
+  if (typeof value !== 'string') return undefined;
+  const domain = value.trim();
+  if (!domain || cookieDomainPlaceholders.has(domain.toLowerCase()) || /[\s;/]/.test(domain) || /^https?:\/\//i.test(domain)) return undefined;
+  return domain;
+};
+
+export const sessionCookieOptions = ({ secure, sameSite, domain, maxAge }) => {
+  const normalizedDomain = normalizeCookieDomain(domain);
+  return {
+    httpOnly: true,
+    secure,
+    sameSite,
+    maxAge,
+    ...(normalizedDomain ? { domain: normalizedDomain } : {})
+  };
+};
+
 export const env = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
   port: Number(process.env.PORT ?? 4000),
@@ -20,7 +40,7 @@ export const env = {
   cookieSameSite: process.env.COOKIE_SAME_SITE === 'false'
     ? false
     : (process.env.COOKIE_SAME_SITE ?? (process.env.NODE_ENV === 'production' ? 'none' : 'lax')),
-  cookieDomain: process.env.COOKIE_DOMAIN || undefined,
+  cookieDomain: normalizeCookieDomain(process.env.COOKIE_DOMAIN),
   authDiagnostics: process.env.AUTH_DIAGNOSTICS === 'true',
   serveClient: process.env.SERVE_CLIENT === 'true',
   ownerEmail: process.env.OWNER_EMAIL,
