@@ -7,6 +7,7 @@ const productSchema = new mongoose.Schema({
   category: { type: String, enum: ['eligible', 'excluded'], required: true, index: true },
   price: { type: Number, required: true, min: 0 },
   specialPrice: { type: Number, required: true, min: 0 },
+  purchaseCost: { type: Number, required: true, min: 0, default: 0 },
   stockQuantity: { type: Number, required: true, min: 0, default: 0 },
   lowStockThreshold: { type: Number, required: true, min: 0, default: 5 },
   active: { type: Boolean, default: true, index: true }

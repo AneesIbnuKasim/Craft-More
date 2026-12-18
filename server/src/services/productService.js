@@ -14,12 +14,12 @@ const positiveInteger = (value, field) => {
   return value;
 };
 
-const validateInput = ({ name, sku, barcode, category, price, specialPrice, stockQuantity = 0, lowStockThreshold = 5 }) => {
+const validateInput = ({ name, sku, barcode, category, price, specialPrice, purchaseCost = 0, stockQuantity = 0, lowStockThreshold = 5 }) => {
   if (typeof name !== 'string' || name.trim().length < 2) throw new AppError(400, 'Product name must be at least 2 characters', 'INVALID_PRODUCT');
   if (typeof sku !== 'string' || !sku.trim()) throw new AppError(400, 'SKU is required', 'INVALID_PRODUCT');
   if (typeof barcode !== 'string' || !barcode.trim()) throw new AppError(400, 'Barcode is required', 'INVALID_PRODUCT');
   if (!['eligible', 'excluded'].includes(category)) throw new AppError(400, 'Category must be eligible or excluded', 'INVALID_PRODUCT');
-  for (const [value, field] of [[price, 'price'], [specialPrice, 'specialPrice'], [stockQuantity, 'stockQuantity'], [lowStockThreshold, 'lowStockThreshold']]) positiveInteger(value, field);
+  for (const [value, field] of [[price, 'price'], [specialPrice, 'specialPrice'], [purchaseCost, 'purchaseCost'], [stockQuantity, 'stockQuantity'], [lowStockThreshold, 'lowStockThreshold']]) positiveInteger(value, field);
   if (specialPrice > price) throw new AppError(400, 'Special price cannot exceed regular price', 'INVALID_PRODUCT');
 };
 
@@ -109,7 +109,13 @@ export const updateProduct = async (id, input) => {
   const current = await Product.findById(productId);
   if (!current) throw new AppError(404, 'Product not found', 'PRODUCT_NOT_FOUND');
   const stockChanged = input.stockQuantity !== current.stockQuantity;
-  const updated = await Product.findOneAndUpdate({ _id: productId }, { $set: { ...input, name: input.name.trim(), sku: input.sku.trim().toUpperCase(), barcode: input.barcode.trim() } }, { new: true, runValidators: true }).lean();
+  let updated;
+  try {
+    updated = await Product.findOneAndUpdate({ _id: productId }, { $set: { ...input, name: input.name.trim(), sku: input.sku.trim().toUpperCase(), barcode: input.barcode.trim() } }, { new: true, runValidators: true }).lean();
+  } catch (error) {
+    if (error?.code === 11000) throw duplicateProductError(error);
+    throw error;
+  }
   if (stockChanged) await InventoryMovement.create({ productId, type: 'adjustment', quantity: input.stockQuantity - current.stockQuantity, stockAfter: input.stockQuantity, reason: 'Product stock edited' });
   return updated;
 };

@@ -3,6 +3,6 @@
   "appName": "Craft More",
   "webDir": "client/dist",
   "server": {
-    "androidScheme": "https"
+    "androidScheme": "http"
   }
 }

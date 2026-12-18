@@ -1,5 +1,6 @@
 export const DIAGNOSTIC_WIDTH = 384;
 export const DIAGNOSTIC_HEIGHT = 192;
+export const DIAGNOSTIC_COPIES = 3;
 
 export const createPrinterDiagnosticBitmap = () => {
   const canvas = document.createElement('canvas');
@@ -13,8 +14,6 @@ export const createPrinterDiagnosticBitmap = () => {
   context.fillStyle = '#000';
   context.fillRect(0, 0, DIAGNOSTIC_WIDTH, 1);
   context.fillRect(0, DIAGNOSTIC_HEIGHT - 1, DIAGNOSTIC_WIDTH, 1);
-  context.fillRect(0, 0, 1, DIAGNOSTIC_HEIGHT);
-  context.fillRect(DIAGNOSTIC_WIDTH - 1, 0, 1, DIAGNOSTIC_HEIGHT);
 
   for (const fraction of [0.25, 0.5, 0.75]) {
     const row = Math.round((DIAGNOSTIC_HEIGHT - 1) * fraction);

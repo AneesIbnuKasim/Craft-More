@@ -54,7 +54,7 @@
 .manual-eligibility, .manual-item-eligibility { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .8rem; font-weight: 600; }
 .manual-eligibility input, .manual-item-eligibility input { width: 20px; height: 20px; margin: 0; accent-color: var(--ink); }
 @media print {
-  .receipt { page: receipt; width: 50mm; max-width: 50mm; box-sizing: border-box; margin: 0; padding: 3mm; border: 0; border-radius: 0; box-shadow: none; font-size: 8pt; }
+  .receipt { page: receipt; width: 50mm; max-width: 50mm; box-sizing: border-box; margin: 0; padding: 3mm 1mm 3mm 5mm; border: 0; border-radius: 0; box-shadow: none; font-size: 8pt; }
   .receipt-header, .receipt-footer { gap: 2mm; }
   .receipt-header { font-size: 8pt; }
   .receipt-customer { margin: 4mm 0 2mm; padding: 2mm 0; }

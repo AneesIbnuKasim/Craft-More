@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { printerService } from './services/printerService.js';
-import { createPrinterDiagnosticBitmap } from './printerDiagnostic.js';
+import {
+  createPrinterDiagnosticBitmap,
+  DIAGNOSTIC_COPIES,
+} from './printerDiagnostic.js';
 
 const Button = ({ children, variant = 'primary', ...props }) => <button className={`button ${variant}`} {...props}>{children}</button>;
 
@@ -111,8 +114,8 @@ export function PrinterManager() {
     setError(null);
     setNotice(null);
     try {
-      await printerService.printImage(createPrinterDiagnosticBitmap(), 1, { diagnostic: true, productId: 'diagnostic', sku: 'PSF20-DIAGNOSTIC' });
-      setNotice('Diagnostic image transmitted. Measure the printed reference lines on the PSF20 label.');
+      await printerService.printImage(createPrinterDiagnosticBitmap(), DIAGNOSTIC_COPIES, { diagnostic: true, productId: 'diagnostic', sku: 'PSF20-DIAGNOSTIC' });
+      setNotice('Three diagnostic images transmitted. Measure the printed reference lines on each PSF20 label.');
     } catch (err) {
       setError(err);
     } finally {

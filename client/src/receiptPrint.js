@@ -4,6 +4,7 @@ import { printerService } from './services/printerService.js';
 const isAndroid = () => Capacitor.isNativePlatform?.() && Capacitor.getPlatform?.() === 'android';
 export const formatReceiptAmount = (paise = 0) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2 }).format(Number(paise) / 100);
 export const receiptCustomerFirstName = (name = '') => String(name).trim().split(/\s+/)[0] ?? '';
+const RECEIPT_LEFT_MARGIN = ' ';
 
 export const formatReceiptText = (bill) => {
   const customer = bill.customerId ?? {};
@@ -26,7 +27,7 @@ export const formatReceiptText = (bill) => {
     `FINAL PAYABLE            ${formatReceiptAmount(bill.finalPayableAmount)}`,
     ''
   ];
-  return lines.join('\n');
+  return lines.map((line) => `${RECEIPT_LEFT_MARGIN}${line}`).join('\n');
 };
 
 export const printReceipt = async (bill) => {

@@ -22,8 +22,11 @@ test('printer manager exposes paired-device, connection, and test-print states',
 test('diagnostic bitmap keeps the native raster dimensions and reference rows', () => {
   assert.match(diagnostic, /DIAGNOSTIC_WIDTH = 384/);
   assert.match(diagnostic, /DIAGNOSTIC_HEIGHT = 192/);
+  assert.match(diagnostic, /DIAGNOSTIC_COPIES = 3/);
   assert.match(diagnostic, /fillRect\(0, 0, DIAGNOSTIC_WIDTH, 1\)/);
   assert.match(diagnostic, /fillRect\(0, DIAGNOSTIC_HEIGHT - 1, DIAGNOSTIC_WIDTH, 1\)/);
   assert.match(diagnostic, /\[0\.25, 0\.5, 0\.75\]/);
   assert.match(diagnostic, /toDataURL\('image\/png'\)/);
+  assert.doesNotMatch(diagnostic, /fillRect\(DIAGNOSTIC_WIDTH - 1, 0, 1, DIAGNOSTIC_HEIGHT\)/);
+  assert.match(manager, /printImage\(createPrinterDiagnosticBitmap\(\), DIAGNOSTIC_COPIES/);
 });

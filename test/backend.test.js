@@ -22,7 +22,7 @@ const { Counter } = await import('../server/src/models/Counter.js');
 const { InventoryMovement } = await import('../server/src/models/InventoryMovement.js');
 const { LabelBatch } = await import('../server/src/models/LabelBatch.js');
 const { discountPercentageForEligiblePaise, calculateBillAmounts } = await import('../server/src/services/discountService.js');
-const { createProduct } = await import('../server/src/services/productService.js');
+const { createProduct, updateProduct } = await import('../server/src/services/productService.js');
 const { monthKey, previousMonthKey } = await import('../server/src/utils/dates.js');
 const bcrypt = await import('bcryptjs');
 const currentTestPeriod = monthKey(new Date(), 'Asia/Kolkata');
@@ -113,10 +113,11 @@ test('owner can login and register/search a normalized customer', async () => {
 });
 
 test('products generate unique SKU and CODE128 barcode values, including concurrent creation', async () => {
-  const productInput = (name) => ({ name, category: 'eligible', price: 10000, specialPrice: 9000, stockQuantity: 1, lowStockThreshold: 1 });
+  const productInput = (name) => ({ name, category: 'eligible', price: 10000, specialPrice: 9000, purchaseCost: 6500, stockQuantity: 1, lowStockThreshold: 1 });
   const first = await createProduct(productInput('Generated Notebook'));
   assert.match(first.sku, /^CM-\d{6}$/);
   assert.match(first.barcode, /^CM\d{6}$/);
+  assert.equal(first.purchaseCost, 6500);
   const concurrent = await Promise.all(Array.from({ length: 8 }, (_, index) => createProduct(productInput(`Concurrent Product ${index}`))));
   const identifiers = [first, ...concurrent];
   assert.equal(new Set(identifiers.map((product) => product.sku)).size, identifiers.length);
@@ -135,6 +136,19 @@ test('manual product identifiers remain editable and duplicate values are reject
   assert.equal(created.barcode, body.barcode);
   await assert.rejects(() => createProduct({ ...body, name: 'Duplicate SKU Product', barcode: 'HAND-BAR-002' }), (error) => error.code === 'DUPLICATE_SKU');
   await assert.rejects(() => createProduct({ ...body, name: 'Duplicate Barcode Product', sku: 'HAND-002' }), (error) => error.code === 'DUPLICATE_BARCODE');
+});
+
+test('existing products can be edited without regenerating identifiers', async () => {
+  const created = await createProduct({ name: 'Editable Product', category: 'eligible', price: 20000, specialPrice: 18000, purchaseCost: 12000, stockQuantity: 2, lowStockThreshold: 1 });
+  const other = await createProduct({ name: 'Other Product', category: 'eligible', price: 15000, specialPrice: 12000, stockQuantity: 1, lowStockThreshold: 1 });
+  const updated = await updateProduct(created._id, { name: 'Edited Product', sku: created.sku, barcode: created.barcode, category: 'excluded', price: 25000, specialPrice: 22000, purchaseCost: 15000, stockQuantity: 5, lowStockThreshold: 2 });
+  assert.equal(updated.name, 'Edited Product');
+  assert.equal(updated.sku, created.sku);
+  assert.equal(updated.barcode, created.barcode);
+  assert.equal(updated.category, 'excluded');
+  assert.equal(updated.stockQuantity, 5);
+  assert.equal(updated.purchaseCost, 15000);
+  await assert.rejects(() => updateProduct(created._id, { name: 'Edited Product', sku: other.sku, barcode: created.barcode, category: 'excluded', price: 25000, specialPrice: 22000, stockQuantity: 5, lowStockThreshold: 2 }), (error) => error.code === 'DUPLICATE_SKU');
 });
 
 test('duplicate normalized mobile is rejected by the unique index', async () => {
